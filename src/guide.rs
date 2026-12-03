@@ -424,6 +424,47 @@ pub fn review(s: &Session) -> Value {
             }
         }
     }
+    // Flicker: two objects with faces in the same plane, one lying on the other.
+    {
+        struct Pl { obj: usize, n: V3, d: f64, c: V3, pts: Vec<V3> }
+        let mut planes: Vec<Pl> = Vec::new();
+        let min_area = scene_diag * scene_diag * 2e-4;
+        for (i, (_, o)) in objs.iter().enumerate() {
+            let m = &o.mesh;
+            if m.num_faces() > 4000 {
+                continue;
+            }
+            for f in 0..m.num_faces() {
+                let pts: Vec<V3> = m.face(f).iter().map(|&v| m.positions[v as usize]).collect();
+                let n = m.face_normal(f);
+                let c = pts.iter().copied().sum::<V3>() / pts.len() as f64;
+                let area: f64 = (1..pts.len().saturating_sub(1)).map(|k| (pts[k] - pts[0]).cross(pts[k + 1] - pts[0]).length() * 0.5).sum();
+                if area > min_area && n.length() > 0.5 {
+                    planes.push(Pl { obj: i, n, d: n.dot(c), c, pts });
+                }
+            }
+        }
+        let inside = |p: V3, q: &Pl| -> bool {
+            let k = q.pts.len();
+            (0..k).all(|e| (q.pts[(e + 1) % k] - q.pts[e]).cross(p - q.pts[e]).dot(q.n) > 0.0)
+        };
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        if planes.len() <= 6000 {
+            for (ai, a) in planes.iter().enumerate() {
+                for b in &planes[ai + 1..] {
+                    if a.obj != b.obj && a.n.dot(b.n) > 0.9995 && (a.d - b.n.dot(a.c)).abs() < scene_diag * 2e-4 && (b.d - a.d).abs() < scene_diag * 2e-4 && (inside(a.c, b) || inside(b.c, a)) {
+                        let k = (a.obj.min(b.obj), a.obj.max(b.obj));
+                        if !pairs.contains(&k) {
+                            pairs.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        for (x, y) in pairs.iter().take(6) {
+            add("warning", &objs[*x].0, format!("has a face in exactly the same plane as a face of '{}', one on top of the other", objs[*y].0), "the two flicker (z-fighting) in a game and in renders. Make one part slightly larger or smaller, or move it a little, so one face clearly sits in front of the other");
+        }
+    }
     let with_uv = objs.iter().filter(|(_, o)| o.mesh.has_uvs()).count();
     if with_uv > 0 && with_uv < objs.len() {
         let missing: Vec<&str> = objs.iter().filter(|(_, o)| !o.mesh.has_uvs()).map(|(n, _)| n.as_str()).collect();
@@ -438,10 +479,10 @@ pub fn review(s: &Session) -> Value {
     let warnings = findings.iter().filter(|f| f["severity"] == "warning").count();
     let detail = crate::handlers3::detail_note(s);
     let mut v = json!({
-        "verdict": if objs.is_empty() { "empty" } else if errors > 0 { "broken" } else if warnings > 0 { "needs_attention" } else if detail.is_some() { "blockout_only" } else { "ready" },
+        "verdict": if objs.is_empty() { "empty" } else if errors > 0 { "broken" } else if warnings > 0 { "needs_attention" } else if detail.is_some() { "clean_but_plain" } else { "ready" },
         "errors": errors, "warnings": warnings,
         "findings": findings,
-        "next": if errors + warnings > 0 { "fix errors first, then warnings; re-run `review`" } else if detail.is_some() { "the mesh is clean, but the model is still a blockout: follow `detail.do_next`, then review again" } else { "render once more to confirm the look, then export" },
+        "next": if errors + warnings > 0 { "fix errors first, then warnings; re-run `review`" } else if detail.is_some() { "the mesh is clean. Most parts are plain primitives: right for a subject that IS boxes and cylinders (a modern building, a crate, a toy brick figure), a blockout for anything else. Compare a render with the picture: if forms in the picture curve, taper or bulge where yours are straight, follow `detail.do_next`" } else { "render once more to confirm the look, then export" },
     });
     if let Some(d) = detail {
         v["detail"] = d;
@@ -599,7 +640,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
         "prop" => &[
             "Pick the method by the object's nature. Turned or round (bottles, vases, lamps, barrels, wheels, knobs): `lathe` of the profile, or `trace` mode lathe from a picture. Flat outline with thickness (keys, blades, brackets, signs, gears): `prism` of the outline, or `trace` mode prism. Bent rod or pipe (handles, rails, cables, frames): `tube` along a path. Boxy with openings (crates, cabinets, machines): boxes with boolean cuts, `inset` and `extrude`. Soft or organic (bags, cushions, food): `skin` or fused blobs with `sculpt`.",
             "Build each functional piece as its own part with real thickness: a blade and a guard and a grip and a pommel, not one shape. Join pieces that are one solid with boolean union; `fuse` only soft things.",
-            "Edges: `bevel` everything a hand would touch (segments 2). Sharp-edged boxes are the most common reason a prop looks unfinished.",
+            "Edges: `bevel` (segments 1) the few edges that catch the light on the main forms. Small and repeated parts stay sharp: a bevel there costs triangles nobody sees.",
             "Detail by repetition: rivets, planks, bands, straps, stitches and teeth from `radial_array`, `array`, `repeat` and `scatter`.",
             "Materials tell half the story: metal parts `metallic` 1 with lower `roughness`, glass with `opacity`, lights with `emission`, labels and decals from `draw_texture`.",
         ],
@@ -613,7 +654,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Faces and hands decide whether a character reads as a toy. A face needs at least: brow ridge, eye sockets pushed in, a nose that sticks out, a mouth line, cheeks, ears. A hand needs a palm and fingers that taper. Hair: take it from the picture, not from a cap and tubes. Find the hair's area in the part list (`segment` or `blockout`), then {\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[id],\"height\":H,\"puff\":1.6,\"name\":\"hair\"} gives a hair mass with the picture's exact outline, tufts included, that wraps the head. Shift it back a little so the face shows, cut the lock lines in with `sculpt` paths of negative strength that follow the flow from the crown, and add only a few tapered `skin` limbs for tufts that stick out toward the viewer.",
             "Hard surfaces: `inset` then `extrude` for panels, door lines, window frames and trim; boolean cuts for vents, arches and wheel wells; a `sculpt` flatten or dent for wear. Repeated detail (tiles, planks, tread, rivets) comes from `array`, `radial_array`, `repeat` and `scatter` of one piece that is as cheap as it can be: every triangle on it is multiplied by the count, so no bevel, and 12 triangles a piece is normal. If the pieces are smaller than a twentieth of the model, use colour bands or a texture instead of geometry.",
             "Rough natural surfaces: `displace` at a small strength after subdividing (bark, stone, soil), then a few `sculpt` grooves where the reference shows the big ones.",
-            "Colour detail the geometry cannot carry: `project_texture` paints the reference onto the parts seen from that side; `draw_texture` makes decals, stripes and leaf cards.",
+            "Colour detail the geometry cannot carry: give parts their own flat colours (split an object where the colour changes), and use `draw_texture` for decals and stripes. `project_texture` paints the reference picture onto the model: it only holds from the picture's side, so use it only when the brief asks for it.",
             "Check close up: {\"op\":\"render\",\"focus\":[\"head\"],\"views\":[\"front\",\"right\"]} zooms on a part. Stop adding when a close-up beside the reference no longer shows an obvious difference in shape.",
         ],
         "organic" => &[

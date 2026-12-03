@@ -33,7 +33,7 @@ fn plain_objects<'a>(s: &'a Session, names: &[String]) -> Result<Vec<RenderObjec
 }
 
 fn object_list(s: &Session, a: &Args) -> Result<Vec<String>, KilnError> {
-    let names = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_else(|| s.scene.names());
+    let names = crate::handlers::expand_names(s, a.op, a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_else(|| s.scene.names()))?;
     if names.is_empty() {
         return Err(err("E_NOT_FOUND", format!("{}: the scene is empty", a.op)));
     }
@@ -58,7 +58,7 @@ pub fn op_name_faces(s: &mut Session, a: &Args) -> R {
 }
 
 pub fn op_shade(s: &mut Session, a: &Args) -> R {
-    let names = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_else(|| s.scene.names());
+    let names = crate::handlers::expand_names(s, a.op, a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_else(|| s.scene.names()))?;
     let mode = a.str("mode")?.unwrap_or("smooth");
     let angle = a.num_or("angle", 30.0)?.clamp(0.0, 180.0);
     let shade = match mode {
@@ -467,7 +467,10 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
         return Err(err("E_PARAM", "variants: at most 4 views per variant"));
     }
     let size = a.int_or("size", 320)?.clamp(96, 1024);
-    let only = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()]));
+    let only = match a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])) {
+        Some(l) => Some(crate::handlers::expand_names(s, a.op, l)?),
+        None => None,
+    };
     let keep = match a.get("keep") {
         None => None,
         Some(k) => Some(k.as_u64().ok_or_else(|| err("E_PARAM", "variants: keep must be a variant number"))?),

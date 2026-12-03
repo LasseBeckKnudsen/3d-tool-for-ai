@@ -1185,7 +1185,7 @@ pub fn detail_note(s: &Session) -> Option<Value> {
     }
     Some(json!({
         "plain_primitives": plain, "shaping_operations": shaped,
-        "message": format!("{plain} of the {total} building steps are plain boxes, spheres, cylinders, cones or capsules left as they came. That reads as a toy blockout, not a finished asset."),
+        "message": format!("{plain} of the {total} building steps are plain boxes, spheres, cylinders, cones or capsules left as they came. For a subject that really is boxes and cylinders that is the finished form; for anything else it reads as a toy blockout."),
         "do_next": "pick the 3 to 5 parts the eye lands on first and give each real form: an outline (`prism`, `lathe`, `tube` with `radii`, or `trace` from the picture) instead of a box or ball; `bevel` hard edges; `taper`, `bend` or `twist` straight parts; `fuse` parts that are one thing in real life into a single skin; `subdivide` then `sculpt` for bulges, folds and grooves; `displace` for rough surfaces; `inset` and `extrude` for panels and trim. See {\"op\":\"guide\",\"topic\":\"detail\"}",
     }))
 }

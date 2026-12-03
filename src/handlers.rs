@@ -385,7 +385,7 @@ fn op_mesh(s: &mut Session, a: &Args) -> R {
 }
 fn op_hull(s: &mut Session, a: &Args) -> R {
     let mut pts = if a.has("points") { points3(a, "points")? } else { vec![] };
-    for n in a.strings("objects")?.unwrap_or_default() {
+    for n in expand_names(s, a.op, a.strings("objects")?.unwrap_or_default())? {
         pts.extend_from_slice(&s.mesh(&n)?.positions);
     }
     if pts.len() < 4 {
@@ -404,12 +404,17 @@ pub(crate) fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnErro
         (None, Some(l)) if !l.is_empty() => l,
         _ => return Err(err("E_MISSING_PARAM", format!("{}: give 'object' or 'objects'", a.op))),
     };
+    expand_names(s, a.op, given)
+}
+
+/// Resolve names with a trailing * against the scene; plain names must exist.
+pub(crate) fn expand_names(s: &Session, op: &str, given: Vec<String>) -> Result<Vec<String>, KilnError> {
     let mut names: Vec<String> = Vec::new();
     for g in given {
         if let Some(prefix) = g.strip_suffix('*') {
             let hits: Vec<String> = s.scene.names().into_iter().filter(|n| n.starts_with(prefix)).collect();
             if hits.is_empty() {
-                return Err(err("E_NOT_FOUND", format!("{}: no object name starts with '{prefix}'", a.op)).hint(format!("objects: {}", s.scene.names().join(", "))));
+                return Err(err("E_NOT_FOUND", format!("{op}: no object name starts with '{prefix}'")).hint(format!("objects: {}", s.scene.names().join(", "))));
             }
             names.extend(hits);
         } else {
@@ -417,7 +422,8 @@ pub(crate) fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnErro
             names.push(g);
         }
     }
-    names.dedup();
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
     Ok(names)
 }
 
@@ -449,16 +455,29 @@ fn op_transform(s: &mut Session, a: &Args) -> R {
     if let Some(to) = a.vec3("move_to")? {
         translate += to - pivot;
     }
-    if scale == V3::ONE && rot == V3::ZERO && translate == V3::ZERO {
+    // A turn about any direction, after `rotate`: rolls a tilted part about its own length.
+    let mut spin = DMat4::IDENTITY;
+    if let Some(ax) = a.vec3("axis")? {
+        if ax.length() < 1e-9 {
+            return Err(err("E_PARAM", "transform: 'axis' must not be [0,0,0]"));
+        }
+        if !a.has("angle") {
+            return Err(err("E_PARAM", "transform: 'axis' needs 'angle' (degrees)"));
+        }
+        spin = DMat4::from_axis_angle(ax.normalize(), a.num_or("angle", 0.0)?.to_radians());
+    } else if a.has("angle") {
+        return Err(err("E_PARAM", "transform: 'angle' needs 'axis', the direction to turn about, e.g. [0,1,0]").hint("for turns about the world axes use \"rotate\": [x, y, z]"));
+    }
+    if scale == V3::ONE && rot == V3::ZERO && translate == V3::ZERO && spin == DMat4::IDENTITY {
         return Err(err("E_NO_OP", "transform: nothing to do").hint("give at least one of translate, move_to, rotate, scale"));
     }
-    let mat = DMat4::from_translation(pivot + translate) * rot_matrix(rot) * DMat4::from_scale(scale) * DMat4::from_translation(-pivot);
+    let mat = DMat4::from_translation(pivot + translate) * spin * rot_matrix(rot) * DMat4::from_scale(scale) * DMat4::from_translation(-pivot);
     for n in &names {
         s.mesh_mut(n)?.transform(&mat);
     }
     if names.len() == 1 {
         // Say where the turn or scale happened: the default (the object's own centre) surprises when the origin was meant.
-        let extra = if (rot != V3::ZERO || scale != V3::ONE) && a.get("pivot").is_none() {
+        let extra = if (rot != V3::ZERO || scale != V3::ONE || spin != DMat4::IDENTITY) && a.get("pivot").is_none() {
             json!({"pivot_used": [(pivot.x * 1e4).round() / 1e4, (pivot.y * 1e4).round() / 1e4, (pivot.z * 1e4).round() / 1e4], "pivot_note": "rotated and scaled about the object's own centre; pass \"pivot\": \"origin\" (or a point) to swing it about another place, e.g. to mirror a part to the other side of a model"})
         } else {
             json!({})
@@ -551,7 +570,7 @@ fn op_color(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_join(s: &mut Session, a: &Args) -> R {
-    let names = a.strings("objects")?.unwrap_or_default();
+    let names = expand_names(s, a.op, a.strings("objects")?.unwrap_or_default())?;
     if names.len() < 2 {
         return Err(err("E_PARAM", "join: 'objects' needs at least 2 object names"));
     }
@@ -928,6 +947,23 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
     done(s, a, name, extra)
 }
 
+/// Give every face of `new` the texture coordinate of the nearest face of `old`: keeps per-part colours
+/// (which live in a small palette texture) through an operation that rebuilds the mesh.
+pub(crate) fn carry_face_uvs(old: &Mesh, new: &mut Mesh) {
+    if !old.has_uvs() || new.num_faces() == 0 {
+        return;
+    }
+    let b = crate::bvh::Bvh::build(old);
+    let mut uvs = Vec::with_capacity(new.corners.len());
+    for f in 0..new.num_faces() {
+        let vs = new.face(f);
+        let c = vs.iter().map(|&v| new.positions[v as usize]).sum::<V3>() / vs.len() as f64;
+        let uv = b.closest(c).map_or([0.0, 0.0], |h| old.uvs[old.face_start[b.face[h.tri as usize] as usize] as usize]);
+        uvs.extend(std::iter::repeat(uv).take(vs.len()));
+    }
+    new.uvs = uvs;
+}
+
 fn op_trim(s: &mut Session, a: &Args) -> R {
     let name = object_name(a)?;
     let normal = a.vec3("normal")?.unwrap();
@@ -936,7 +972,11 @@ fn op_trim(s: &mut Session, a: &Args) -> R {
     if m.num_faces() == 0 {
         return Err(err("E_GEOMETRY", "trim: nothing is left on that side of the plane").hint("the kept side is the one the normal points to; flip the normal or move the point"));
     }
-    m = mo::merge_coplanar(&m, 0.5);
+    if s.mesh(name)?.has_uvs() {
+        carry_face_uvs(s.mesh(name)?, &mut m);
+    } else {
+        m = mo::merge_coplanar(&m, 0.5);
+    }
     let before = s.mesh(name)?.bbox();
     s.set_mesh(name, m)?;
     let mut extra = json!({"kept": "the side the normal points to"});
@@ -1181,6 +1221,7 @@ pub(crate) fn write_png(s: &mut Session, a: &Args, img: &render::Image) -> Resul
 
 fn op_render(s: &mut Session, a: &Args) -> R {
     let names = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_else(|| s.scene.names());
+    let names = expand_names(s, a.op, names)?;
     if names.is_empty() {
         return Err(err("E_NOT_FOUND", "render: the scene is empty"));
     }
@@ -1395,7 +1436,7 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         Some(f) => f.to_string(),
         None => crate::io::format_of(&path.to_string_lossy()).ok_or_else(|| err("E_IO", "export: cannot tell the format from the file extension").hint("supported: .glb, .obj, .stl, .ply; or pass \"format\""))?.to_string(),
     };
-    let names = a.strings("objects")?.unwrap_or_else(|| s.scene.names());
+    let names = expand_names(s, a.op, a.strings("objects")?.unwrap_or_else(|| s.scene.names()))?;
     if names.is_empty() {
         return Err(err("E_NOT_FOUND", "export: the scene is empty"));
     }
@@ -1761,6 +1802,8 @@ pub static OPS: &[OpDef] = &[
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
+        opt("axis", "vec3", "none", "With `angle`: one turn about any direction through the pivot, applied after `rotate`. Rolls a tilted part about its own length, or tilts a leaf about the line it grows along."),
+        opt("angle", "number", "none", "Degrees to turn about `axis`."),
         opt("scale", "number|vec3", "1", "Scale factor(s) about the pivot. Negative mirrors (normals stay correct)."),
         opt("pivot", "string|vec3", "center", "\"center\" (bounding-box centre, of the whole group when there are several), \"bottom\" (centre of the underside), \"origin\" (world origin) or [x, y, z]."),
     ], r#"{"op":"transform","object":"arm","rotate":[0,45,0],"move_to":[1,0,2]}"#),
@@ -1965,7 +2008,7 @@ pub static OPS: &[OpDef] = &[
         opt("ratio", "number", "0.5", "Fraction of triangles to keep. Give this or target_triangles."),
         opt("target_triangles", "integer", "none", "Triangle count to aim for."),
         opt("methods", "string[]", "all", "Methods to try: collapse, planar, cluster, voxel."),
-        opt("apply", "string", "none", "none: change nothing, just report. best: apply the eligible candidate with the least deviation. Or a method name to apply that one. Defaults to best when `as` is given."),
+        opt("apply", "string", "none", "A word, not true or false. \"none\": change nothing, just report. \"best\": apply the eligible candidate with the least deviation. Or a method name to apply that one. Defaults to best when `as` is given."),
         opt("as", "string", "none", "Name for a new object that receives the optimized version. The original stays as it is, so both can be rendered, compared and exported."),
         opt("max_deviation_percent", "number", "none", "Reject candidates whose worst deviation exceeds this percentage of the object's size."),
     ], r#"{"op":"optimize","object":"rock","ratio":0.25,"as":"rock_low"}"#),
