@@ -114,7 +114,8 @@ fn limbs_from_image(s: &Session, a: &Args, height: f64) -> Result<(Vec<Limb>, Ou
     let p = s.resolve(a.str_req("image")?);
     let data = std::fs::read(&p).map_err(|e| err("E_IO", format!("skin: cannot read {}: {e}", p.display())))?;
     let pic = imgcmp::load(&data).map_err(|e| err("E_IO", format!("skin: {e}")))?;
-    let mask = imgcmp::mask(&pic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
+    // A higher default than trace: a soft ground shadow must not join the feet together.
+    let mask = imgcmp::mask(&pic, a.num_or("threshold", 80.0)?.clamp(1.0, 400.0));
     let (bx0, by0, bx1, by1) = mask.bbox().ok_or_else(|| err("E_GEOMETRY", "skin: no subject found in the image").hint("use an image with the subject on a plain or transparent background; adjust `threshold`"))?;
     let scale = height / (by1 - by0).max(1) as f64;
     let (cx, y1) = ((bx0 + bx1) as f64 * 0.5, by1 as f64);

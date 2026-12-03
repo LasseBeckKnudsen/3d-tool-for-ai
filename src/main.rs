@@ -50,6 +50,9 @@ START
     kiln do '{"op":"blockout","image":"ref.jpg","height":1.7}' --project m.kiln
   Plain boxes, spheres and cylinders are for blocking out only; the steps from
   blockout to finished asset: kiln do '{"op":"guide","topic":"detail"}'
+  There is a recipe per kind of subject. Read yours before building:
+    kiln do '{"op":"guide","topic":"humanoid"}'   (or creature, nature,
+    vehicle, environment, prop)
 
 EXAMPLE
   kiln do '[{"op":"box","name":"body","size":[2,1,1],"anchor":"bottom"},

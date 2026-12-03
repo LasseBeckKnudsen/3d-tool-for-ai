@@ -1525,7 +1525,8 @@ pub static OPS: &[OpDef] = &[
         opt("depth", "number", "none", "Cap on the guide's thickness in model units."),
         opt("resolution", "integer", "90", "Grid cells along the longer side: higher follows the outline more closely and costs triangles."),
         opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject."),
-    ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7}"#),
+        opt("subject", "string", "none", "humanoid, creature, nature, vehicle, environment or prop: the result then includes the recipe for that kind of subject, so no separate guide call is needed."),
+    ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7,"subject":"humanoid"}"#),
     op!("skin", "create", h4::op_skin, creates, "One connected body from a skeleton of limbs: every limb is a path of points with a radius at each point, and all of them are fused into a single smooth skin with rounded joints. Round from every angle, unlike an inflated outline. With `image` the limbs are read from the picture (its medial-axis skeleton: torso, head, arms, legs at their real positions and widths); the result lists the limbs so you can correct depth and positions, add limbs and run it again.", [
         opt("image", "string", "none", "Reference picture seen from the front, on a plain background. Limbs are read from it when `limbs` is not given, and the front outline is trimmed to it."),
         opt("limbs", "object[]", "from the image", "Each limb: {\"name\":\"arm_left\",\"path\":[[x,y,z],...],\"radii\":[r,...] or one number,\"depth\":1,\"color\":\"#rrggbb\"}. `depth` is front-to-back thickness as a share of the width, one number or one per point: 1 is round, 0.6 is a flattish chest."),
@@ -1535,7 +1536,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("colors", "boolean", "false", "Off: a plain shape. On: flat colours on the skin, taken from the picture's colour areas (with `image`) or from each limb's `color`."),
-        opt("threshold", "number", "40", "With `image`: background separation, as in trace."),
+        opt("threshold", "number", "80", "With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects."),
     ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
         opt("front", "string", "none", "Image seen from the front (looking along +Y)."),
@@ -1688,6 +1689,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "96", "Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("keep_colors", "boolean", "true", "Keep each part's colour on the fused skin (stored in a small palette texture)."),
+        opt("max_triangles", "integer", "3 x the parts, 3000 to 20000", "Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density."),
         opt("keep_sources", "boolean", "false", "Keep the original parts as well."),
         opt("apply", "boolean", "false", "Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result."),
         opt("path", "string", "<name>_fuse_preview.png", "Where the before-and-after picture goes."),
@@ -1906,9 +1908,9 @@ pub static OPS: &[OpDef] = &[
         opt("var", "string", "i", "Name of the counter."),
         opt("vars", "object", "none", "Extra named values usable as \"$name\" and inside expressions."),
     ], r#"{"op":"repeat","count":6,"ops":[{"op":"box","name":"step_${i}","size":[1,0.3,0.1],"at":[0,"=i*0.3","=i*0.1"]}]}"#),
-    op!("guide", "session", h2::op_guide, reads, "Workflow playbooks: how to approach a kind of task with this tool, step by step with example operations. Read the relevant one before starting.", [
-        opt("topic", "string", "list topics", "start, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize or verify."),
-    ], r#"{"op":"guide","topic":"from_reference"}"#),
+    op!("guide", "session", h2::op_guide, reads, "Recipes by subject (humanoid, creature, nature, vehicle, environment, prop) and playbooks by technique: which tools and methods fit, step by step with example operations. Read the recipe for your subject before starting.", [
+        opt("topic", "string", "list topics", "A subject recipe: humanoid, creature, nature, vehicle, environment or prop. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
+    ], r#"{"op":"guide","topic":"humanoid"}"#),
     op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string", "none", "Operation name, or \"selection\" for the face selection syntax.")], r#"{"op":"ops","name":"extrude"}"#),
 ];
 
@@ -2021,5 +2023,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}";
+pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | nature | vehicle | environment | prop";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

@@ -865,9 +865,16 @@ fn blockout_steps(s: &mut Session, a: &Args) -> R {
             "`parts` lists each coloured area of the picture with its colour and its extent in model units (x across, z up); `parts_map` shows the numbers. Read the position, size and colour of each part from there.",
             format!("Organic subject seen from the front (character, creature, tree, plant): keep building ON the guide. First correct its limbs as described above and rebuild it. Then add each visible part over it at the position, size and colour `parts` gives: clothing as shells slightly larger than the body under them (a `lathe` or `tube` with radii a little above the limb's, or {{\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[ids],\"height\":{height}}} for a part with a distinctive outline), then hair, face, hands and feet with real form (`skin` again for fingers and locks, `sculpt` for the face)."),
             format!("Hard subject or a three-quarter view (vehicle, building, prop): use the guide for proportions and colours only. Build the parts properly (prism outlines, lathe, boolean cuts, bevels), compare with {{\"op\":\"render\",\"beside\":...}}, then delete '{name}' before export."),
+format!("Parts with a distinctive outline (hair above all, also a ragged hem, a cape, leaves): build them from the picture's own area instead of from tubes and balls: {{\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[id from parts],\"height\":{height},\"puff\":1.6,\"name\":\"hair\"}}, then `sculpt` the lock or fold lines into it."),
             "Then work down the detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}. A model made of untouched boxes, spheres and cylinders is a blockout, not a finished asset.",
         ],
     });
+    const SUBJECTS: &[&str] = &["humanoid", "creature", "nature", "vehicle", "environment", "prop"];
+    match a.str("subject")? {
+        Some(sub) if SUBJECTS.contains(&sub) => v["recipe"] = crate::guide::playbook(sub).map(|p| p["steps"].clone()).unwrap_or(Value::Null),
+        Some(sub) => return Err(err("E_PARAM", format!("blockout: unknown subject '{sub}'")).hint(format!("use one of: {}", SUBJECTS.join(", ")))),
+        None => v["recipe_next"] = json!("read the recipe for this kind of subject before building: {\"op\":\"guide\",\"topic\":\"humanoid\"} or creature, nature, vehicle, environment, prop (or pass \"subject\" to blockout to get it here)"),
+    }
     if let Some(i) = info {
         for k in ["aspect", "width_to_height", "bands", "symmetry"] {
             if let Some(x) = i.get(k) {
@@ -1217,6 +1224,16 @@ pub fn op_fuse(s: &mut Session, a: &Args) -> R {
         crate::ops::smooth(&mut m, 1, 0.5, false);
         snap(&mut m);
     }
+    // Keep the result near the size of what went in: a fused skin does not need voxel density.
+    let source_tris: usize = used.iter().filter_map(|n| s.mesh(n).ok()).map(|m| m.num_triangles()).sum();
+    let budget = match a.get("max_triangles") {
+        Some(_) => a.int_or("max_triangles", 0)? as usize,
+        None => (source_tris * 3).clamp(3000, 20000),
+    };
+    let dense = m.num_triangles();
+    if budget >= 200 && dense > budget {
+        m = crate::ops::decimate(&m, budget);
+    }
     // Colours: each face takes the colour of the part it lies on, stored in a small palette texture.
     let mut palette: Vec<[f32; 3]> = Vec::new();
     for c in &looks {
@@ -1324,8 +1341,8 @@ pub fn op_fuse(s: &mut Session, a: &Args) -> R {
     }
     let mut extra = json!({
         "applied": true, "preview": judge,
-        "fused": used, "triangles": tris, "voxel_size": r4(cell), "blend": r4(blend), "colors_kept": if colored { palette.len() } else { 1 },
-        "note": "the parts are now one closed, smooth-shaded skin: joints are rounded over the blend distance and hidden interior faces are gone. Colours are stored per face in a small palette texture. Detail finer than the voxel size is softened: raise `resolution` to keep more, or `sculpt` it back in. `optimize` afterwards if the triangle count is too high",
+        "fused": used, "triangles": tris, "triangles_before_reduction": dense, "voxel_size": r4(cell), "blend": r4(blend), "colors_kept": if colored { palette.len() } else { 1 },
+        "note": "the parts are now one closed, smooth-shaded skin: joints are rounded over the blend distance and hidden interior faces are gone. Colours are stored per face in a small palette texture. Detail finer than the voxel size is softened: raise `resolution` to keep more, or `sculpt` it back in. the skin is reduced to `max_triangles` (default: three times the parts' own count, between 3000 and 20000)",
     });
     if !thin.is_empty() {
         extra["left_as_they_were_too_thin"] = json!(thin);
