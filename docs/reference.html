@@ -302,7 +302,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>path</code></td><td>[[x,y,z],...]</td><td><span class="req">required</span></td><td>Centre line points.</td></tr>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.1</code></td><td>Tube radius.</td></tr>
-<tr><td><code>radii</code></td><td>number[]</td><td><code>none</code></td><td>Radius along the path, for tapering limbs, branches, horns and tails. Give one radius per path point and each sits exactly at its point; any other count (2 or more) is spread evenly along the path's length. End on a small radius for a pointed tip, or repeat the last radius and add a short final point for a domed one.</td></tr>
+<tr><td><code>radii</code></td><td>number[]</td><td><code>none</code></td><td>Radius along the path, for tapering limbs, branches, horns and tails. Give one radius per path point and each sits exactly at its point; any other count (2 or more) is spread evenly along the path's length. End on 0 for a pointed tip, or repeat the last radius and add a short final point for a domed one.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>10</code></td><td>Divisions around the tube.</td></tr>
 <tr><td><code>smooth</code></td><td>integer</td><td><code>0</code></td><td>Rounds the path corners; each level doubles the path points (0 to 5).</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the last point back to the first.</td></tr>
@@ -426,8 +426,8 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>tiles</code></td><td>integer</td><td><code>0</code></td><td>Courses of tiles up each slope (0 for a plain roof). 6 to 9 for chunky stylised shingles, 10 to 16 for a realistic roof.</td></tr>
 <tr><td><code>tile_style</code></td><td>string</td><td><code>shingles</code></td><td>&quot;shingles&quot;: every course is cut into separate tiles with rounded lower corners, shifted half a tile from row to row, slightly uneven, in three tones (NAME_tiles, NAME_tiles_2, NAME_tiles_3). &quot;courses&quot;: plain overlapping strips.</td></tr>
 <tr><td><code>tile_width</code></td><td>number</td><td><code>0.85 x course height</code></td><td>Width of one shingle.</td></tr>
-<tr><td><code>sag</code></td><td>number</td><td><code>0</code></td><td>The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width.</td></tr>
-<tr><td><code>sweep</code></td><td>number</td><td><code>0</code></td><td>The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height.</td></tr>
+<tr><td><code>sag</code></td><td>number</td><td><code>0</code></td><td>The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width. Costs triangles: each slope is cut into 6 strips.</td></tr>
+<tr><td><code>sweep</code></td><td>number</td><td><code>0</code></td><td>The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height. Costs triangles: each slope is cut into 4 bands.</td></tr>
 <tr><td><code>seed</code></td><td>integer</td><td><code>1</code></td><td>Same seed, same shingle layout.</td></tr>
 <tr><td><code>tile_thickness</code></td><td>number</td><td><code>half the roof thickness</code></td><td>How far each course stands up at its lower edge.</td></tr>
 <tr><td><code>tile_color</code></td><td>color</td><td><code>a darker roof colour</code></td><td>Colour of the tile courses.</td></tr>
@@ -443,7 +443,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>thickness</code></td><td>number</td><td><code>9% of a floor</code></td><td>Wall thickness; the reveal depth that makes the wall read as solid.</td></tr>
 <tr><td><code>door</code></td><td>integer</td><td><code>none</code></td><td>Bay (from 0 at the left) that has the door on the ground floor.</td></tr>
 <tr><td><code>skip</code></td><td>[floor,bay][]</td><td><code>none</code></td><td>Positions left as plain wall, e.g. [[0,0],[1,2]].</td></tr>
-<tr><td><code>openings</code></td><td>object[]</td><td><code>none</code></td><td>Extra openings placed freely, for walls that are not a regular grid: [{&quot;x&quot;: centre from the middle of the wall, &quot;z&quot;: lower edge, &quot;width&quot;, &quot;height&quot;, &quot;arch&quot;: 0..1, &quot;door&quot;: true}]. They may span floors (a tall door, a shop window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings.</td></tr>
+<tr><td><code>openings</code></td><td>object[]</td><td><code>none</code></td><td>Extra openings placed freely, for walls that are not a regular grid: [{&quot;x&quot;: centre from the middle of the wall, &quot;z&quot;: lower edge, &quot;width&quot;, &quot;height&quot;, &quot;arch&quot;: 0..1, &quot;door&quot;: true}]. They may span floors (a tall door, a shop window). With `gable` set, an opening whose z is at or above the wall height is cut into the gable triangle (an attic window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings.</td></tr>
 <tr><td><code>window_width</code></td><td>number</td><td><code>45% of a bay</code></td><td>Window opening width.</td></tr>
 <tr><td><code>window_height</code></td><td>number</td><td><code>45% of a floor</code></td><td>Window opening height.</td></tr>
 <tr><td><code>sill_height</code></td><td>number</td><td><code>33% of a floor</code></td><td>Height of the window's lower edge above its floor.</td></tr>

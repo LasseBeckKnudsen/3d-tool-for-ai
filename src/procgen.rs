@@ -561,17 +561,19 @@ pub fn op_roof(s: &mut Session, a: &Args) -> R {
         if ridge_y { V3::new(-q.y, q.x, q.z) } else { q }
     };
     let mut m = Mesh::new();
-    let cuts = if bent { 8 } else { 1 };
+    // Sag bends along the ridge, sweep along the slope: cut only where the surface curves.
+    let (cuts_up, cuts_ac) = (if sweep != 0.0 { 4 } else { 1 }, if sag != 0.0 { 6 } else { 1 });
+    let _ = bent;
     for p in &planes {
         let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
         let up = if n.z > 0.999 { V3::Y } else { (V3::Z - n * n.z).normalize_or_zero() };
         let ac = n.cross(up).normalize_or_zero();
         let rng_of = |d: V3| p.iter().fold((f64::MAX, f64::MIN), |acc, q| (acc.0.min(q.dot(d)), acc.1.max(q.dot(d))));
         let ((u0, u1), (a0, a1)) = (rng_of(up), rng_of(ac));
-        for i in 0..cuts {
-            let strip = if cuts == 1 { p.clone() } else { clip_band(p, up, u0 + (u1 - u0) * i as f64 / cuts as f64, u0 + (u1 - u0) * (i + 1) as f64 / cuts as f64) };
-            for k in 0..cuts {
-                let cell = if cuts == 1 { strip.clone() } else { clip_band(&strip, ac, a0 + (a1 - a0) * k as f64 / cuts as f64, a0 + (a1 - a0) * (k + 1) as f64 / cuts as f64) };
+        for i in 0..cuts_up {
+            let strip = if cuts_up == 1 { p.clone() } else { clip_band(p, up, u0 + (u1 - u0) * i as f64 / cuts_up as f64, u0 + (u1 - u0) * (i + 1) as f64 / cuts_up as f64) };
+            for k in 0..cuts_ac {
+                let cell = if cuts_ac == 1 { strip.clone() } else { clip_band(&strip, ac, a0 + (a1 - a0) * k as f64 / cuts_ac as f64, a0 + (a1 - a0) * (k + 1) as f64 / cuts_ac as f64) };
                 if cell.len() < 3 {
                     continue;
                 }
@@ -800,14 +802,25 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             }
         }
     }
-    // Free openings: anywhere on the rectangular part of the wall, in addition to the grid.
+    // Free openings: anywhere on the rectangular part of the wall or inside the gable, in addition to the grid.
+    let mut gable_open: Vec<(f64, f64, f64, f64, bool)> = vec![];
     if let Some(list) = a.get("openings") {
         let bad = || err("E_PARAM", "facade: 'openings' is a list of {\"x\": centre measured from the middle of the wall, \"z\": height of its lower edge, \"width\", \"height\", optional \"arch\" 0..1 and \"door\": true}");
         for o in list.as_array().ok_or_else(bad)? {
             let g = |k: &str| o.get(k).and_then(|v| v.as_f64());
             let (x, z, ow, oh) = (g("x").ok_or_else(bad)?, g("z").unwrap_or(0.0), g("width").ok_or_else(bad)?, g("height").ok_or_else(bad)?);
+            // An opening wholly inside the triangular gable: cut from the gable after it is built.
+            if gable != 0.0 && ow > 0.0 && oh > 0.0 && z >= hgt + t * 0.05 {
+                let tan = gable.to_radians().tan();
+                let half_at_top = (hgt + w * 0.5 * tan - (z + oh)) / tan;
+                if x.abs() + ow * 0.5 >= half_at_top - t * 0.2 {
+                    return Err(err("E_PARAM", format!("facade: the gable opening at x {x}, z {z} of {ow} x {oh} does not fit inside the gable triangle: at its top (z {:.3}) the gable is only {:.3} wide on each side of the middle. Lower it, narrow it or move it toward the middle", z + oh, half_at_top.max(0.0))));
+                }
+                gable_open.push((x - ow * 0.5, x + ow * 0.5, z, z + oh, false));
+                continue;
+            }
             if ow <= 0.0 || oh <= 0.0 || x - ow * 0.5 <= -w * 0.5 || x + ow * 0.5 >= w * 0.5 || z < 0.0 || z + oh >= hgt {
-                return Err(err("E_PARAM", format!("facade: an opening at x {x}, z {z} of {ow} x {oh} does not fit inside the wall ({w} wide, {hgt} high below any gable). For a window in the gable itself, cut it with `boolean` after building")));
+                return Err(err("E_PARAM", format!("facade: an opening at x {x}, z {z} of {ow} x {oh} does not fit inside the wall ({w} wide, {hgt} high below any gable). An opening must lie wholly in the rectangular part or wholly in the gable (z at or above {hgt}, with 'gable' set)")));
             }
             if open.iter().any(|p| x - ow * 0.5 < p.1 && x + ow * 0.5 > p.0 && z < p.3 + rises[0].max(0.0) && z + oh > p.2) {
                 return Err(err("E_PARAM", format!("facade: the opening at x {x}, z {z} overlaps another opening; leave that grid position out with 'skip'")));
@@ -897,7 +910,15 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             *p = V3::new(p.x, p.z, p.y);
         }
         crate::ops::recalc_normals(&mut g);
+        for o in &gable_open {
+            let cutter = box_mesh(V3::new(o.0, -t, o.2), V3::new(o.1, t * 2.0, o.3));
+            g = crate::boolean::boolean(&g, &cutter, crate::boolean::BoolOp::Difference).map_err(|e| err("E_GEOMETRY", format!("facade: cutting a gable opening failed: {e}")))?;
+        }
         wall.append(&g);
+        for o in gable_open.drain(..) {
+            open.push(o);
+            rises.push(0.0);
+        }
     }
     // Frames, sills, lintels, mullions, glass, door.
     let u = fh / 2.6;

@@ -320,8 +320,11 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
     let radii: Vec<f64> = match a.get("radii") {
         None => vec![radius; path.len()],
         Some(v) => {
-            let ctl: Vec<f64> = v.as_array().and_then(|l| l.iter().map(|x| x.as_f64().filter(|r| *r > 0.0)).collect()).filter(|l: &Vec<f64>| l.len() >= 2)
-                .ok_or_else(|| err("E_PARAM", "tube: 'radii' must be a list of 2 or more positive numbers, spread evenly from the start of the path to its end"))?;
+            let ctl: Vec<f64> = v.as_array().and_then(|l| l.iter().map(|x| x.as_f64().filter(|r| *r >= 0.0)).collect()).filter(|l: &Vec<f64>| l.len() >= 2 && l.iter().any(|r| *r > 0.0))
+                .ok_or_else(|| err("E_PARAM", "tube: 'radii' must be a list of 2 or more numbers, 0 or larger, spread evenly from the start of the path to its end"))?;
+            // 0 means a point: keep a hair of width so the tip stays a closed, valid surface.
+            let hair = ctl.iter().cloned().fold(0.0, f64::max) * 0.01;
+            let ctl: Vec<f64> = ctl.into_iter().map(|r| r.max(hair)).collect();
             // Spread the control radii along the path by distance.
             let mut dist = vec![0.0];
             for w in path.windows(2) {
@@ -1584,7 +1587,7 @@ pub static OPS: &[OpDef] = &[
     op!("tube", "create", op_tube, creates, "Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.", [
         req("path", "[[x,y,z],...]", "Centre line points."),
         opt("radius", "number", "0.1", "Tube radius."),
-        opt("radii", "number[]", "none", "Radius along the path, for tapering limbs, branches, horns and tails. Give one radius per path point and each sits exactly at its point; any other count (2 or more) is spread evenly along the path's length. End on a small radius for a pointed tip, or repeat the last radius and add a short final point for a domed one."),
+        opt("radii", "number[]", "none", "Radius along the path, for tapering limbs, branches, horns and tails. Give one radius per path point and each sits exactly at its point; any other count (2 or more) is spread evenly along the path's length. End on 0 for a pointed tip, or repeat the last radius and add a short final point for a domed one."),
         opt("segments", "integer", "10", "Divisions around the tube."),
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
@@ -1688,8 +1691,8 @@ pub static OPS: &[OpDef] = &[
         opt("tiles", "integer", "0", "Courses of tiles up each slope (0 for a plain roof). 6 to 9 for chunky stylised shingles, 10 to 16 for a realistic roof."),
         opt("tile_style", "string", "shingles", "\"shingles\": every course is cut into separate tiles with rounded lower corners, shifted half a tile from row to row, slightly uneven, in three tones (NAME_tiles, NAME_tiles_2, NAME_tiles_3). \"courses\": plain overlapping strips."),
         opt("tile_width", "number", "0.85 x course height", "Width of one shingle."),
-        opt("sag", "number", "0", "The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width."),
-        opt("sweep", "number", "0", "The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height."),
+        opt("sag", "number", "0", "The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width. Costs triangles: each slope is cut into 6 strips."),
+        opt("sweep", "number", "0", "The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height. Costs triangles: each slope is cut into 4 bands."),
         opt("seed", "integer", "1", "Same seed, same shingle layout."),
         opt("tile_thickness", "number", "half the roof thickness", "How far each course stands up at its lower edge."),
         opt("tile_color", "color", "a darker roof colour", "Colour of the tile courses."),
@@ -1702,7 +1705,7 @@ pub static OPS: &[OpDef] = &[
         opt("thickness", "number", "9% of a floor", "Wall thickness; the reveal depth that makes the wall read as solid."),
         opt("door", "integer", "none", "Bay (from 0 at the left) that has the door on the ground floor."),
         opt("skip", "[floor,bay][]", "none", "Positions left as plain wall, e.g. [[0,0],[1,2]]."),
-        opt("openings", "object[]", "none", "Extra openings placed freely, for walls that are not a regular grid: [{\"x\": centre from the middle of the wall, \"z\": lower edge, \"width\", \"height\", \"arch\": 0..1, \"door\": true}]. They may span floors (a tall door, a shop window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings."),
+        opt("openings", "object[]", "none", "Extra openings placed freely, for walls that are not a regular grid: [{\"x\": centre from the middle of the wall, \"z\": lower edge, \"width\", \"height\", \"arch\": 0..1, \"door\": true}]. They may span floors (a tall door, a shop window). With `gable` set, an opening whose z is at or above the wall height is cut into the gable triangle (an attic window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings."),
         opt("window_width", "number", "45% of a bay", "Window opening width."),
         opt("window_height", "number", "45% of a floor", "Window opening height."),
         opt("sill_height", "number", "33% of a floor", "Height of the window's lower edge above its floor."),
