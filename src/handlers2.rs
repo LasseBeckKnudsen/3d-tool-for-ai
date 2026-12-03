@@ -873,7 +873,7 @@ pub fn op_trace(s: &mut Session, a: &Args) -> R {
         }
         "lathe" => {
             let prof = imgcmp::lathe_profile(&mask, height, detail).map_err(e)?;
-            let seg = a.int_or("segments", 48)?.clamp(3, 512);
+            let seg = a.int_or("segments", 24)?.clamp(3, 512);
             let m = crate::primitives::lathe(&prof, seg, 360.0, true, false);
             let mut v = create(s, a, "trace", m)?;
             v["mode"] = json!("lathe");

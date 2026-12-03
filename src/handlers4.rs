@@ -416,7 +416,7 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
     let dense = m.num_triangles();
     let budget = match a.get("max_triangles") {
         Some(_) => a.int_or("max_triangles", 0)? as usize,
-        None => (limbs.iter().map(|l| l.path.len()).sum::<usize>() * 500).clamp(4000, 24000),
+        None => (limbs.iter().map(|l| l.path.len()).sum::<usize>() * 220).clamp(1200, 6000),
     };
     if budget >= 200 && dense > budget {
         m = crate::ops::decimate(&m, budget);
@@ -584,8 +584,8 @@ pub fn op_loft(s: &mut Session, a: &Args) -> R {
         if secs.windows(2).any(|w| (w[1].at - w[0].at).abs() < 1e-9) || !(secs.windows(2).all(|w| w[1].at > w[0].at) || secs.windows(2).all(|w| w[1].at < w[0].at)) {
             return Err(bad("'at' must keep rising (or keep falling) from one section to the next"));
         }
-        let smooth = a.int_or("smooth", 3)?.clamp(0, 12) as usize;
-        let seg = a.int_or("segments", 24)?.clamp(3, 256) as usize;
+        let smooth = a.int_or("smooth", 2)?.clamp(0, 12) as usize;
+        let seg = a.int_or("segments", 16)?.clamp(3, 256) as usize;
         let mut all = vec![];
         for i in 0..secs.len() - 1 {
             all.push(secs[i]);

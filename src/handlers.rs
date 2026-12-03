@@ -173,7 +173,7 @@ fn op_plane(s: &mut Session, a: &Args) -> R {
     create(s, a, "plane", prim::plane(sx, sy, seg, seg))
 }
 fn op_sphere(s: &mut Session, a: &Args) -> R {
-    let (r, seg) = (a.pos("radius", 0.5)?, a.int_or("segments", 32)?.clamp(3, 1024));
+    let (r, seg) = (a.pos("radius", 0.5)?, a.int_or("segments", 20)?.clamp(3, 1024));
     let rings = a.int_or("rings", seg / 2)?.clamp(2, 1024);
     create(s, a, "sphere", prim::uv_sphere(r, seg, rings))
 }
@@ -182,7 +182,7 @@ fn op_icosphere(s: &mut Session, a: &Args) -> R {
 }
 fn op_cylinder(s: &mut Session, a: &Args) -> R {
     let r = a.pos("radius", 0.5)?;
-    let mut m = prim::frustum(r, r, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    let mut m = prim::frustum(r, r, a.pos("height", 1.0)?, a.int_or("segments", 20)?.clamp(3, 2048), a.bool_or("caps", true)?);
     name_by_direction(&mut m, false);
     create(s, a, "cylinder", m)
 }
@@ -191,7 +191,7 @@ fn op_cone(s: &mut Session, a: &Args) -> R {
     if r1 < 0.0 || r2 < 0.0 || (r1 <= 0.0 && r2 <= 0.0) {
         return Err(err("E_PARAM", "cone: radius and top_radius must be non-negative and not both zero"));
     }
-    let mut m = prim::frustum(r1, r2, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    let mut m = prim::frustum(r1, r2, a.pos("height", 1.0)?, a.int_or("segments", 20)?.clamp(3, 2048), a.bool_or("caps", true)?);
     name_by_direction(&mut m, false);
     create(s, a, "cone", m)
 }
@@ -200,10 +200,10 @@ fn op_torus(s: &mut Session, a: &Args) -> R {
     if min >= maj {
         return Err(err("E_PARAM", "torus: tube_radius must be smaller than radius, or the ring intersects itself"));
     }
-    create(s, a, "torus", prim::torus(maj, min, a.int_or("segments", 48)?.clamp(3, 1024), a.int_or("tube_segments", 16)?.clamp(3, 512)))
+    create(s, a, "torus", prim::torus(maj, min, a.int_or("segments", 28)?.clamp(3, 1024), a.int_or("tube_segments", 10)?.clamp(3, 512)))
 }
 fn op_capsule(s: &mut Session, a: &Args) -> R {
-    let m = prim::capsule(a.pos("radius", 0.25)?, a.pos("height", 1.0)?, a.int_or("segments", 24)?.clamp(3, 512), a.int_or("rings", 8)?.clamp(1, 128));
+    let m = prim::capsule(a.pos("radius", 0.25)?, a.pos("height", 1.0)?, a.int_or("segments", 16)?.clamp(3, 512), a.int_or("rings", 5)?.clamp(1, 128));
     create(s, a, "capsule", m)
 }
 
@@ -271,7 +271,7 @@ fn op_lathe(s: &mut Session, a: &Args) -> R {
     if pts.iter().any(|p| p.0 < 0.0) {
         return Err(err("E_PARAM", "lathe: profile radii must not be negative"));
     }
-    let seg = a.int_or("segments", 32)?.clamp(3, 2048);
+    let seg = a.int_or("segments", 20)?.clamp(3, 2048);
     guard("lathe", pts.len() * seg as usize)?;
     let closed = a.bool_or("closed", false)?;
     if closed && pts.len() < 3 {
@@ -305,7 +305,7 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
         }
         path = next;
     }
-    let seg = a.int_or("segments", 16)?.clamp(3, 512);
+    let seg = a.int_or("segments", 10)?.clamp(3, 512);
     guard("tube", path.len() * seg as usize)?;
     let radius = a.pos("radius", 0.1)?;
     let radii: Vec<f64> = match a.get("radii") {
@@ -1391,6 +1391,9 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         v["warnings"] = json!(warnings);
         v["note"] = json!("the file was written, but these objects have problems; run `inspect` for details and fixes");
     }
+    if let Some(b) = crate::budget::status(s) {
+        v["triangle_budget"] = b;
+    }
     if let Some(d) = h3::detail_note(s) {
         v["detail"] = d;
     }
@@ -1444,7 +1447,7 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"plane","size":[4,4],"segments":8}"#),
     op!("sphere", "create", op_sphere, creates, "UV sphere centred on the origin (quads with triangle fans at the poles).", [
         opt("radius", "number", "0.5", "Radius."),
-        opt("segments", "integer", "32", "Divisions around the Z axis."),
+        opt("segments", "integer", "20", "Divisions around the Z axis."),
         opt("rings", "integer", "segments/2", "Divisions from pole to pole."),
     ], r#"{"op":"sphere","radius":0.5,"segments":32}"#),
     op!("icosphere", "create", op_icosphere, creates, "Sphere made of evenly sized triangles. Better than sphere for displace and decimate.", [
@@ -1454,26 +1457,26 @@ pub static OPS: &[OpDef] = &[
     op!("cylinder", "create", op_cylinder, creates, "Cylinder along Z, centred on the origin.", [
         opt("radius", "number", "0.5", "Radius."),
         opt("height", "number", "1", "Length along Z."),
-        opt("segments", "integer", "32", "Divisions around the axis."),
+        opt("segments", "integer", "20", "Divisions around the axis."),
         opt("caps", "boolean", "true", "Close both ends. Without caps it is an open tube."),
     ], r#"{"op":"cylinder","radius":0.2,"height":2,"anchor":"bottom"}"#),
     op!("cone", "create", op_cone, creates, "Cone or truncated cone along Z, centred on the origin.", [
         opt("radius", "number", "0.5", "Bottom radius."),
         opt("top_radius", "number", "0", "Top radius. 0 makes a point."),
         opt("height", "number", "1", "Length along Z."),
-        opt("segments", "integer", "32", "Divisions around the axis."),
+        opt("segments", "integer", "20", "Divisions around the axis."),
         opt("caps", "boolean", "true", "Close the open ends."),
     ], r#"{"op":"cone","radius":0.5,"top_radius":0.2,"height":1}"#),
     op!("torus", "create", op_torus, creates, "Ring lying in the XY plane, centred on the origin.", [
         opt("radius", "number", "0.5", "Distance from the centre to the middle of the tube."),
         opt("tube_radius", "number", "0.15", "Radius of the tube. Must be smaller than radius."),
-        opt("segments", "integer", "48", "Divisions around the ring."),
-        opt("tube_segments", "integer", "16", "Divisions around the tube."),
+        opt("segments", "integer", "28", "Divisions around the ring."),
+        opt("tube_segments", "integer", "10", "Divisions around the tube."),
     ], r#"{"op":"torus","radius":1,"tube_radius":0.1}"#),
     op!("capsule", "create", op_capsule, creates, "Cylinder with hemispherical ends along Z, centred on the origin.", [
         opt("radius", "number", "0.25", "Radius."),
         opt("height", "number", "1", "Length of the straight section; total length is height + 2 * radius."),
-        opt("segments", "integer", "24", "Divisions around the axis."),
+        opt("segments", "integer", "16", "Divisions around the axis."),
         opt("rings", "integer", "8", "Divisions of each rounded end."),
     ], r#"{"op":"capsule","radius":0.2,"height":1}"#),
     op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid runs from y=0 to y=height; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it runs from x=0 to x=height. The easiest way to make profile shapes.", [
@@ -1483,7 +1486,7 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
     op!("lathe", "create", op_lathe, creates, "Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.", [
         req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down."),
-        opt("segments", "integer", "32", "Divisions around the axis."),
+        opt("segments", "integer", "20", "Divisions around the axis."),
         opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces."),
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
         opt("closed", "boolean", "false", "Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis."),
@@ -1492,7 +1495,7 @@ pub static OPS: &[OpDef] = &[
         req("path", "[[x,y,z],...]", "Centre line points."),
         opt("radius", "number", "0.1", "Tube radius."),
         opt("radii", "number[]", "none", "Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails."),
-        opt("segments", "integer", "16", "Divisions around the tube."),
+        opt("segments", "integer", "10", "Divisions around the tube."),
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
         opt("caps", "boolean", "true", "Close the two ends (ignored when closed)."),
@@ -1522,7 +1525,7 @@ pub static OPS: &[OpDef] = &[
         opt("smooth", "integer", "2", "Inflate only: smoothing passes."),
         opt("height", "number", "1", "Height of the result; the width follows the image's proportions."),
         opt("depth", "number", "height * 0.2", "Thickness along Y for prism; for inflate, an upper limit on the thickness (default none)."),
-        opt("segments", "integer", "48", "Divisions around the axis (lathe only)."),
+        opt("segments", "integer", "24", "Divisions around the axis (lathe only)."),
         opt("detail", "number", "0.008", "How closely to follow the outline, as a fraction of its size. Smaller keeps more points."),
         opt("max_points", "integer", "160", "Upper limit on outline points (prism only)."),
         opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject (0 to 441). Ignored when the image has transparency."),
@@ -1560,7 +1563,7 @@ pub static OPS: &[OpDef] = &[
     op!("tree", "create", crate::procgen::op_tree, creates, "A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs. Branches grow by space colonisation (they compete for the space in the crown, like real trees), their thickness follows the pipe model (a branch is as thick as its children together), leaves are turned by the golden angle. Makes NAME (wood) and NAME_leaves. Bushes, shrubs and bare winter trees too.", [
         opt("style", "string", "realistic", "\"stylised\" for game and concept art: a fat crooked trunk, few thick branches, strong roots, everything fused into one smooth skin, and a small number of big leaves. \"realistic\": slender branching with many small leaves. The style sets the defaults of the parameters below; any of them can still be given."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
-        opt("max_triangles", "integer", "9000", "Triangle budget of the fused wood."),
+        opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
         opt("skin_resolution", "integer", "130", "Voxel resolution of the fused wood."),        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
         opt("spread", "number", "0.75 x height", "Crown width for the default single crown."),
         opt("crown", "object[]", "one ellipsoid", "Crown volumes the branches grow into: [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses."),
@@ -1626,12 +1629,21 @@ pub static OPS: &[OpDef] = &[
         opt("door_color", "color", "wood", "Door leaf."),
         opt("shutter_color", "color", "green", "Shutters."),
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
+    op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.", [
+        req("layers", "string[][]", "Layers of rows of characters. '.' or space is empty, anything else a filled block. View \"top\": layers from the ground up, each a plan from above with the back row first. View \"front\": layers from front to back, each a picture from the front with the top row first."),
+        opt("view", "top | front", "top", "How the layers are drawn. \"front\" is usually easier for things with a face or silhouette: draw the front elevation, repeat or vary it going back."),
+        opt("cell", "number", "0.1", "Size of one block."),
+        opt("palette", "object", "none", "Colour per character, e.g. {\"s\":\"#e9b48e\",\"h\":\"#7b4626\"}."),
+        opt("smooth", "integer", "3", "0 keeps the cubes; higher rounds more (about half a block at 3)."),
+        opt("detail", "integer", "3", "Surface samples per block when smoothing, 1 to 6."),
+        opt("max_triangles", "integer", "2500", "Triangle budget of the smooth result."),
+    ], r#"{"op":"voxels","name":"mushroom","view":"front","cell":0.1,"layers":[["......",".cccc.","..ss..","..ss.."],[".cccc.","cccccc","..ss..","..ss.."],[".cccc.","cccccc","..ss..","..ss.."],["......",".cccc.","..ss..","..ss.."]]}"#),
     op!("loft", "create", h4::op_loft, creates, "One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. Each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. Use it instead of stacking boxes and cylinders.", [
         opt("sections", "object[]", "none", "Cross-sections in order along the axis: {\"at\": position along the axis, \"size\": [half width, half depth], \"offset\": [u, v] centre shift (optional), \"square\": 0 round to 1 boxy (optional)}. For axis z the size is [x, y]; for axis y it is [x, z]; for axis x it is [y, z]."),
         opt("rings", "[[x,y,z],...][]", "none", "Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order."),
         opt("axis", "x | y | z", "z", "Direction the sections are stacked along."),
-        opt("segments", "integer", "24", "Points around each section."),
-        opt("smooth", "integer", "3", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides)."),
+        opt("segments", "integer", "16", "Points around each section."),
+        opt("smooth", "integer", "2", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides)."),
         opt("caps", "boolean", "true", "Close the two ends."),
     ], r#"{"op":"loft","name":"torso","sections":[{"at":0.8,"size":[0.16,0.1]},{"at":1.0,"size":[0.14,0.09]},{"at":1.25,"size":[0.2,0.11],"square":0.3},{"at":1.35,"size":[0.08,0.07]}]}"#),
     op!("strands", "create", h3::op_strands, creates, "Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles. Each strand starts inside the surface, is widest a third of the way along and ends in a point. Far better than spheres or cones for anything that reads as locks or blades.", [
@@ -1645,8 +1657,8 @@ pub static OPS: &[OpDef] = &[
         opt("curl", "number", "0.15", "Random sideways bend, 0 to 1."),
         opt("direction", "[x,y,z]", "surface normal", "Direction to comb the strands toward."),
         opt("lean", "number", "0.5 with direction", "How strongly they follow 'direction' instead of the surface normal, 0 to 1."),
-        opt("segments", "integer", "6", "Points around each strand."),
-        opt("steps", "integer", "5", "Points along each strand."),
+        opt("segments", "integer", "4", "Points around each strand."),
+        opt("steps", "integer", "4", "Points along each strand."),
         opt("seed", "integer", "1", "Same seed, same layout."),
     ], r#"{"op":"strands","name":"hair","on":"head","where":"w > 0.45 and ny > -0.2","count":60,"length":[0.08,0.14],"droop":0.8}"#),
     op!("reshape", "modify", h4::op_reshape, mutates, "Move or delete vertices by a rule written as a small expression. This is the per-vertex scripting step: cut an opening by position, add grooves or waves, flare a hem, flatten a base, taper or bulge by height. Variables: x y z (position), nx ny nz (normal), u v w (0..1 across the object's box in x, y, z), i (vertex number). Functions: sin cos abs sqrt min max pow clamp mix smoothstep noise(x,y,z) if(cond,a,b) and more.", [
@@ -1668,7 +1680,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("colors", "boolean", "on when limbs have colours", "Flat colours on the skin, from each limb's `color`, or with `image` (off by default there) from the picture's colour areas."),
-        opt("max_triangles", "integer", "500 per limb point, 4000 to 24000", "Triangle budget; the skin is reduced to it. 0 keeps the full voxel density."),
+        opt("max_triangles", "integer", "220 per limb point, 1200 to 6000", "Triangle budget; the skin is reduced to it. 0 keeps the full voxel density."),
         opt("threshold", "number", "80", "With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects."),
     ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
@@ -1822,7 +1834,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "96", "Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("keep_colors", "boolean", "true", "Keep each part's colour on the fused skin (stored in a small palette texture)."),
-        opt("max_triangles", "integer", "3 x the parts, 3000 to 20000", "Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density."),
+        opt("max_triangles", "integer", "1.5 x the parts, 1200 to 6000", "Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density."),
         opt("keep_sources", "boolean", "false", "Keep the original parts as well."),
         opt("apply", "boolean", "false", "Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result."),
         opt("path", "string", "<name>_fuse_preview.png", "Where the before-and-after picture goes."),
@@ -1924,6 +1936,12 @@ pub static OPS: &[OpDef] = &[
         opt("path", "string", "auto", "Output PNG path. Auto-numbered in the working directory when omitted."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
     op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
+    op!("budget", "verify", crate::budget::op_budget, mutates, "Set the triangle budget for the whole model and see where the triangles go: each object's share of the triangles next to its share of the visible surface. Call it first with a kind, again whenever a batch reports the model is over, and with `fit` to reduce the parts that are heavy for their size. With no parameters it only reports.", [
+        opt("kind", "string", "none", "Preset for a finished game asset: prop 1500, plant 2500, tree 5000, creature 5000, character 6000, building 5000, vehicle 7000, hero 12000, scene 20000."),
+        opt("triangles", "integer", "none", "Budget as a number, in place of a kind."),
+        opt("fit", "boolean", "false", "Reduce the objects that have more triangles than their part of the picture until the model fits: flat faces are merged first, then edges collapsed, at most two thirds off an object per pass. Objects with texture coordinates are left alone. Can be undone."),
+        opt("clear", "boolean", "false", "Remove the budget."),
+    ], r#"{"op":"budget","kind":"prop"}"#),
     op!("spec", "verify", h2::op_spec, mutates, "Record what the finished object must satisfy. Later results for that object report which checks pass, so progress is measured instead of judged by eye.", [
         OBJ,
         opt("size", "object|vec3", "none", "Target size per axis: {\"x\": 2, \"z\": [0.9, 1.1]} or [x, y, z]. A single number allows `tolerance` either way; a [min, max] pair is a range."),
@@ -2156,5 +2174,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
+pub const START: &str = "HOW TO START\n  These models are for games: set a triangle budget first with {\"op\":\"budget\",\"kind\":\"prop|plant|tree|creature|character|building|vehicle\"}. Extra triangles must show clearly in the render, or they are a loss.\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

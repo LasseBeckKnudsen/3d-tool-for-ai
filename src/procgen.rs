@@ -348,7 +348,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 }
             }
         }
-        let budget = a.int_or("max_triangles", 9000)? as usize;
+        let budget = a.int_or("max_triangles", 3000)? as usize;
         if budget >= 200 && one.num_triangles() > budget {
             one = crate::ops::decimate(&one, budget);
             crate::ops::cleanup(&mut one, 1e-16);
@@ -958,5 +958,216 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
         "top": r3(top),
         "layout": "the wall stands in the XZ plane: outside face at y = 0 looking toward -Y (the front), thickness going back to +y, base at z = 0, centred on x. For the other walls use 'rotate': [0, 0, 90 | 180 | 270] and 'at'",
         "next": "one facade per wall with its own name, then `roof`. Corners: give the two side walls \"between\": the front wall's thickness, so they stop at its inner face instead of overlapping. `bevel` the trim, add corner posts or quoins, a plinth and beams as separate solids; `transform` with objects \"NAME*\" moves a whole wall set",
+    }))
+}
+
+// ------------------------------------------------------------------ voxels
+
+/// A shape laid out as coarse blocks in text, then rounded into a smooth surface.
+pub fn op_voxels(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let bad = |m: &str| err("E_PARAM", format!("voxels: {m}")).hint("'layers' is a list of layers, each a list of equally long strings; '.' or ' ' is empty, any other character is a filled block. With view \"top\" (default) layers go from the ground up and each is a plan seen from above with the BACK row first. With view \"front\" layers go from front to back and each is a picture seen from the front with the TOP row first");
+    let layers = a.get("layers").and_then(|v| v.as_array()).ok_or_else(|| bad("needs 'layers'"))?;
+    let front = match a.str("view")?.unwrap_or("top") {
+        "top" => false,
+        "front" => true,
+        o => return Err(bad(&format!("view must be \"top\" or \"front\", got \"{o}\""))),
+    };
+    let mut rows_all: Vec<Vec<Vec<char>>> = vec![];
+    for l in layers {
+        let rows = l.as_array().ok_or_else(|| bad("every layer is a list of strings"))?;
+        let mut out = vec![];
+        for r in rows {
+            out.push(r.as_str().ok_or_else(|| bad("every row is a string"))?.chars().collect::<Vec<char>>());
+        }
+        rows_all.push(out);
+    }
+    let nl = rows_all.len();
+    let nr = rows_all.iter().map(|l| l.len()).max().unwrap_or(0);
+    let nc = rows_all.iter().flat_map(|l| l.iter().map(|r| r.len())).max().unwrap_or(0);
+    if nl == 0 || nr == 0 || nc == 0 {
+        return Err(bad("the layers are empty"));
+    }
+    if nl * nr * nc > 200_000 {
+        return Err(bad("more than 200000 blocks; this is for coarse layouts (up to about 48 a side)"));
+    }
+    // Block grid in model axes: x across, y front to back, z up.
+    let (nx, ny, nz) = if front { (nc, nl, nr) } else { (nc, nr, nl) };
+    let mut vox = vec![' '; nx * ny * nz];
+    let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let mut filled = 0usize;
+    for (li, l) in rows_all.iter().enumerate() {
+        for (ri, r) in l.iter().enumerate() {
+            for (ci, ch) in r.iter().enumerate() {
+                if *ch == '.' || *ch == ' ' {
+                    continue;
+                }
+                // Top view: first row is the back. Front view: first row is the top, first layer the front.
+                let (x, y, z) = if front { (ci, li, nz - 1 - ri) } else { (ci, ny - 1 - ri, li) };
+                vox[at(x, y, z)] = *ch;
+                filled += 1;
+            }
+        }
+    }
+    if filled == 0 {
+        return Err(bad("no block is filled"));
+    }
+    let cell = a.pos("cell", 0.1)?;
+    let smooth = a.int_or("smooth", 3)?.min(12);
+    let detail = a.int_or("detail", 3)?.clamp(1, 6) as usize;
+    let origin = V3::new(-(nx as f64) * cell * 0.5, -(ny as f64) * cell * 0.5, 0.0);
+    let block_of = |p: V3| -> Option<char> {
+        let q = (p - origin) / cell;
+        if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 {
+            return None;
+        }
+        let (x, y, z) = (q.x as usize, q.y as usize, q.z as usize);
+        if x >= nx || y >= ny || z >= nz {
+            return None;
+        }
+        Some(vox[at(x, y, z)]).filter(|c| *c != ' ')
+    };
+    let mut m = if smooth == 0 {
+        // Blocky: only the faces between a filled block and an empty one.
+        let mut m = Mesh::new();
+        let dirs: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if vox[at(x, y, z)] == ' ' {
+                        continue;
+                    }
+                    let lo = origin + V3::new(x as f64, y as f64, z as f64) * cell;
+                    let b = box_mesh(lo, lo + V3::splat(cell));
+                    for (f, d) in [3usize, 5, 4, 2, 1, 0].iter().zip(dirs) {
+                        let _ = f;
+                        let (ax, ay, az) = (x as i32 + d.0, y as i32 + d.1, z as i32 + d.2);
+                        let open = ax < 0 || ay < 0 || az < 0 || ax >= nx as i32 || ay >= ny as i32 || az >= nz as i32 || vox[at(ax as usize, ay as usize, az as usize)] == ' ';
+                        if !open {
+                            continue;
+                        }
+                        let dn = V3::new(d.0 as f64, d.1 as f64, d.2 as f64);
+                        for bf in 0..b.num_faces() {
+                            if b.face_normal(bf).dot(dn) > 0.9 {
+                                let base = m.positions.len() as u32;
+                                for vi in b.face(bf) {
+                                    m.add_vert(b.positions[*vi as usize]);
+                                }
+                                m.push_face(&[base, base + 1, base + 2, base + 3]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::ops::weld(&mut m, cell * 1e-6);
+        m
+    } else {
+        // Smooth: sample the blocks on a finer grid, skin it, relax it.
+        let fine = cell / detail as f64;
+        let pad = 2usize;
+        let n = [nx * detail + 2 * pad + 1, ny * detail + 2 * pad + 1, nz * detail + 2 * pad + 1];
+        let o = origin - V3::splat(fine * pad as f64) + V3::splat(fine * 0.5);
+        let mut g = crate::remesh::Grid::new(n, o, fine);
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    if block_of(g.node(i, j, k)).is_some() {
+                        let id = g.idx(i, j, k);
+                        g.inside[id] = true;
+                    }
+                }
+            }
+        }
+        let mut m = crate::remesh::surface_nets(&g);
+        crate::ops::smooth(&mut m, smooth * detail as u32, 0.5, false);
+        // Keep the base flat on the ground.
+        for p in &mut m.positions {
+            if p.z < fine {
+                p.z = p.z.max(0.0);
+            }
+        }
+        m
+    };
+    if m.num_faces() == 0 {
+        return Err(err("E_GEOMETRY", "voxels: nothing came out"));
+    }
+    let budget = a.int_or("max_triangles", 2500)? as usize;
+    if smooth > 0 && budget >= 200 && m.num_triangles() > budget {
+        m = crate::ops::decimate(&m, budget);
+        crate::ops::cleanup(&mut m, 1e-16);
+    }
+    // Colours: each face takes the palette colour of the block under it.
+    let mut pal: Vec<(char, [f32; 3])> = vec![];
+    if let Some(p) = a.get("palette").and_then(|v| v.as_object()) {
+        for (k, v) in p {
+            let c = v.as_str().and_then(|t| {
+                let t = t.trim_start_matches('#');
+                if t.len() != 6 {
+                    return None;
+                }
+                let h = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok().map(|b| b as f32 / 255.0);
+                Some([h(0)?, h(2)?, h(4)?])
+            }).ok_or_else(|| bad(&format!("palette colour for '{k}' must be \"#rrggbb\"")))?;
+            pal.push((k.chars().next().unwrap_or('?'), c));
+        }
+    }
+    let mut used: Vec<char> = vox.iter().filter(|c| **c != ' ').cloned().collect();
+    used.sort();
+    used.dedup();
+    let grey = [0.72f32, 0.7, 0.67];
+    let colors: Vec<[f32; 3]> = used.iter().map(|c| pal.iter().find(|p| p.0 == *c).map(|p| p.1).unwrap_or(grey)).collect();
+    let textured = !pal.is_empty() && used.len() > 1;
+    if textured {
+        let mut uvs = Vec::with_capacity(m.corners.len());
+        for f in 0..m.num_faces() {
+            let c = m.face_centroid(f);
+            let n = m.face_normal(f);
+            let mut ch = None;
+            for back in [0.5, 1.0, 0.15, 1.6] {
+                ch = block_of(c - n * cell * back);
+                if ch.is_some() {
+                    break;
+                }
+            }
+            let ci = ch.and_then(|c| used.iter().position(|u| *u == c)).unwrap_or(0);
+            for _ in 0..m.face(f).len() {
+                uvs.push([(ci as f32 + 0.5) / used.len() as f32, 0.5]);
+            }
+        }
+        m.uvs = uvs;
+    }
+    let base_color = a.color("color")?.unwrap_or(if textured { [1.0, 1.0, 1.0] } else { colors[0] });
+    let name = add_part(s, a, a.str("name")?.unwrap_or("voxels"), m, base_color, if smooth > 0 { Some(60.0) } else { None })?;
+    if textured {
+        if let Some(ix) = s.scene.index(&name) {
+            let block = 8usize;
+            let mut img = crate::render::Image { width: (used.len() * block) as u32, height: block as u32, rgb: vec![0; used.len() * block * block * 3] };
+            for y in 0..block {
+                for (ci, c) in colors.iter().enumerate() {
+                    for x in 0..block {
+                        let o = (y * used.len() * block + ci * block + x) * 3;
+                        for k in 0..3 {
+                            img.rgb[o + k] = (c[k].clamp(0.0, 1.0) * 255.0).round() as u8;
+                        }
+                    }
+                }
+            }
+            let dir = s.base_dir.join("kiln_textures");
+            let file = dir.join(format!("{name}_colors.png"));
+            if let Ok(png) = img.to_png() {
+                if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, &png)).is_ok() {
+                    let mut mat = crate::material::Material::default();
+                    mat.texture = crate::material::Texture::load(&file).ok().map(std::sync::Arc::new);
+                    s.scene.objects[ix].1.mat = mat;
+                }
+            }
+        }
+    }
+    done(s, a, &name, json!({
+        "blocks": filled,
+        "grid": [nx, ny, nz],
+        "size": [r3(nx as f64 * cell), r3(ny as f64 * cell), r3(nz as f64 * cell)],
+        "note": "x runs across (left to right in every row), y front to back, z up; the base is at z = 0 and the grid is centred on x and y. Smoothing rounds every corner by about half a block: features one block thick shrink, so make thin parts two blocks thick or lower 'smooth'",
     }))
 }

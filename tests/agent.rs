@@ -662,3 +662,28 @@ fn generators_and_vertex_rules() {
     let r = run(&mut s, json!({"op": "transform", "object": "side", "rotate": [0, 0, 90]}));
     assert!(r["pivot_note"].is_string(), "{r}");
 }
+
+#[test]
+fn triangle_budget_reports_and_fits() {
+    let mut s = session("budget");
+    let r = s.run_batch(&[
+        serde_json::json!({"op":"budget","kind":"prop"}),
+        serde_json::json!({"op":"box","name":"body","size":[2,2,2]}),
+        serde_json::json!({"op":"sphere","name":"knob","radius":0.1,"segments":64,"at":[0,0,1.1]}),
+    ], true);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["triangles"]["budget"], 1500);
+    assert!(r["triangles"]["over_by"].as_u64().unwrap() > 0, "{r}");
+    let c = s.exec(&serde_json::json!({"op":"budget"})).unwrap();
+    assert_eq!(c["cost"]["objects"][0]["object"], "knob");
+    assert!(c["cost"]["objects"][0]["verdict"].is_string(), "{c}");
+    let rev = s.exec(&serde_json::json!({"op":"review"})).unwrap();
+    assert!(rev.to_string().contains("over its budget"), "{rev}");
+    let f = s.exec(&serde_json::json!({"op":"budget","fit":true})).unwrap();
+    assert_eq!(f["fit"]["fits"], true, "{f}");
+    // The budget survives a save and load.
+    let p = s.to_project();
+    let mut s2 = Session::new(s.base_dir.clone());
+    s2.load_project(&p).unwrap();
+    assert_eq!(s2.scene.budget, Some(1500));
+}

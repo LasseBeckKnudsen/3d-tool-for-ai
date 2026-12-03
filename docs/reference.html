@@ -99,7 +99,7 @@ footer { padding-block: 0 2.5rem; }
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>95</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
+<li><b>97</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -149,6 +149,9 @@ footer { padding-block: 0 2.5rem; }
 <tr><td>Recipes by subject</td><td><code>guide</code> has a recipe for each kind of subject: humanoid, creature, plant, building, nature, vehicle, environment and prop, plus <code>tools</code> (which tool to use when, and when it is the wrong choice) and <code>organic</code> (what to do when primitives cannot make the shape). <code>blockout</code> takes a <code>subject</code> and returns the matching recipe.</td></tr>
 <tr><td>Generators</td><td><code>tree</code>: space colonisation for the branch skeleton, pipe-model radii, golden-angle leaves, shaped by crown ellipsoids. <code>facade</code>: a split grammar that divides a wall into floors and bays and cuts windows and a door through it, with frames, sills, lintels, glazing bars and recessed glass. <code>roof</code>: gable, hip, pyramid, shed, gambrel and mansard with overhang, thickness and stepped tile courses. <code>strands</code>: tapering flattened locks on a surface for hair, fur, grass and fronds. <code>loft</code>: one surface through cross-sections that change width, depth, centre and squareness. <code>skin</code> limbs can carve as well as add.</td></tr>
 <tr><td>Vertex rules</td><td><code>reshape</code> moves or deletes vertices by a small expression over position, normal and box coordinates (with sin, noise, smoothstep and friends): openings, waves, ribs, furrows, flares, sagging roofs.</td></tr>
+<tr><td>Triangle budget</td><td><code>budget</code> sets a budget for the whole model (presets per kind of game asset) and lists each object's share of the triangles next to its share of the visible surface. Every batch result, <code>review</code> and <code>export</code> report the total against it and name the heavy parts; <code>"fit": true</code> reduces those parts until the model fits. Default densities of primitives, <code>skin</code>, <code>fuse</code>, <code>tree</code>, <code>loft</code> and <code>strands</code> are set for game assets.</td></tr>
+<tr><td>Block-out in text</td><td><code>voxels</code> takes a shape written as layers of characters (one character per block, a colour per character) and returns one rounded, connected surface, or plain cubes.</td></tr>
+<tr><td>Plain-text guides</td><td><code>kiln guide TOPIC...</code> prints one or more playbooks as plain text in a single call.</td></tr>
 <tr><td>Many instances</td><td>No server and no shared state: each call is a process of a few milliseconds and about 13 MB. Agents use separate project files; calls on the same file queue on a lock, and saves are atomic.</td></tr>
 <tr><td>Guided start and detail</td><td><code>blockout</code> turns a reference picture into a painted outline guide, a part map with sizes and colours, and a render beside the reference in one call; the help text and playbooks tell agents to begin there. <code>fuse</code> melts overlapping parts into one skin with rounded joints and keeps their colours; it previews before and after and only applies when asked. <code>sculpt</code> is a soft brush for bulges, grooves, folds and ridges. <code>review</code> and <code>export</code> say when a model is still mostly plain boxes, spheres and cylinders.</td></tr>
 <tr><td>Shapes from a picture</td><td>Split a reference image into its colour areas with position and size in model units, and puff an outline or any area into a rounded solid. Two operations give a textured base that matches the picture from the front.</td><td><code>segment</code>, <code>trace</code> (inflate, parts, region)</td></tr>
@@ -208,9 +211,9 @@ footer { padding-block: 0 2.5rem; }
           {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
 </section>
 <section id="ops"><h2>Operations</h2>
-<p>All 95 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
+<p>All 97 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
 <div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
-<div class="group" data-group><h3>Create <span class="count">23</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
+<div class="group" data-group><h3>Create <span class="count">24</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
 <details class="op" data-op="box box centred on the origin."><summary><code class="opname">box</code><span class="sig">size, segments</span><span class="sum">Box centred on the origin.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Edge length, or [x, y, z] sizes.</td></tr>
@@ -228,7 +231,7 @@ footer { padding-block: 0 2.5rem; }
 <details class="op" data-op="sphere uv sphere centred on the origin (quads with triangle fans at the poles)."><summary><code class="opname">sphere</code><span class="sig">radius, segments, rings</span><span class="sum">UV sphere centred on the origin (quads with triangle fans at the poles).</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.5</code></td><td>Radius.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>32</code></td><td>Divisions around the Z axis.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>20</code></td><td>Divisions around the Z axis.</td></tr>
 <tr><td><code>rings</code></td><td>integer</td><td><code>segments/2</code></td><td>Divisions from pole to pole.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -244,7 +247,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.5</code></td><td>Radius.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Length along Z.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>32</code></td><td>Divisions around the axis.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>20</code></td><td>Divisions around the axis.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close both ends. Without caps it is an open tube.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -254,7 +257,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>radius</code></td><td>number</td><td><code>0.5</code></td><td>Bottom radius.</td></tr>
 <tr><td><code>top_radius</code></td><td>number</td><td><code>0</code></td><td>Top radius. 0 makes a point.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Length along Z.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>32</code></td><td>Divisions around the axis.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>20</code></td><td>Divisions around the axis.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the open ends.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -263,8 +266,8 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.5</code></td><td>Distance from the centre to the middle of the tube.</td></tr>
 <tr><td><code>tube_radius</code></td><td>number</td><td><code>0.15</code></td><td>Radius of the tube. Must be smaller than radius.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>48</code></td><td>Divisions around the ring.</td></tr>
-<tr><td><code>tube_segments</code></td><td>integer</td><td><code>16</code></td><td>Divisions around the tube.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>28</code></td><td>Divisions around the ring.</td></tr>
+<tr><td><code>tube_segments</code></td><td>integer</td><td><code>10</code></td><td>Divisions around the tube.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;torus&quot;,&quot;radius&quot;:1,&quot;tube_radius&quot;:0.1}</code></pre></details>
@@ -272,7 +275,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.25</code></td><td>Radius.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Length of the straight section; total length is height + 2 * radius.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>24</code></td><td>Divisions around the axis.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Divisions around the axis.</td></tr>
 <tr><td><code>rings</code></td><td>integer</td><td><code>8</code></td><td>Divisions of each rounded end.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -288,7 +291,7 @@ footer { padding-block: 0 2.5rem; }
 <details class="op" data-op="lathe revolve a profile around the z axis: vases, bottles, wheels, knobs, bowls."><summary><code class="opname">lathe</code><span class="sig"><b>profile</b>, segments, angle, caps, closed</span><span class="sum">Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>profile</code></td><td>[[radius,z],...]</td><td><span class="req">required</span></td><td>Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>32</code></td><td>Divisions around the axis.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>20</code></td><td>Divisions around the axis.</td></tr>
 <tr><td><code>angle</code></td><td>number</td><td><code>360</code></td><td>Sweep in degrees. Less than 360 makes a wedge with closed cut faces.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid.</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis.</td></tr>
@@ -300,7 +303,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>path</code></td><td>[[x,y,z],...]</td><td><span class="req">required</span></td><td>Centre line points.</td></tr>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.1</code></td><td>Tube radius.</td></tr>
 <tr><td><code>radii</code></td><td>number[]</td><td><code>none</code></td><td>Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Divisions around the tube.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>10</code></td><td>Divisions around the tube.</td></tr>
 <tr><td><code>smooth</code></td><td>integer</td><td><code>0</code></td><td>Rounds the path corners; each level doubles the path points (0 to 5).</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the last point back to the first.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends (ignored when closed).</td></tr>
@@ -339,7 +342,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Inflate only: smoothing passes.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Height of the result; the width follows the image's proportions.</td></tr>
 <tr><td><code>depth</code></td><td>number</td><td><code>height * 0.2</code></td><td>Thickness along Y for prism; for inflate, an upper limit on the thickness (default none).</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>48</code></td><td>Divisions around the axis (lathe only).</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>24</code></td><td>Divisions around the axis (lathe only).</td></tr>
 <tr><td><code>detail</code></td><td>number</td><td><code>0.008</code></td><td>How closely to follow the outline, as a fraction of its size. Smaller keeps more points.</td></tr>
 <tr><td><code>max_points</code></td><td>integer</td><td><code>160</code></td><td>Upper limit on outline points (prism only).</td></tr>
 <tr><td><code>threshold</code></td><td>number</td><td><code>40</code></td><td>How different from the background a pixel must be to count as the subject (0 to 441). Ignored when the image has transparency.</td></tr>
@@ -384,7 +387,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>style</code></td><td>string</td><td><code>realistic</code></td><td>&quot;stylised&quot; for game and concept art: a fat crooked trunk, few thick branches, strong roots, everything fused into one smooth skin, and a small number of big leaves. &quot;realistic&quot;: slender branching with many small leaves. The style sets the defaults of the parameters below; any of them can still be given.</td></tr>
 <tr><td><code>fuse</code></td><td>boolean</td><td><code>on when stylised</code></td><td>Rebuild trunk, branches and roots as ONE smooth skin with rounded joints.</td></tr>
-<tr><td><code>max_triangles</code></td><td>integer</td><td><code>9000</code></td><td>Triangle budget of the fused wood.</td></tr>
+<tr><td><code>max_triangles</code></td><td>integer</td><td><code>3000</code></td><td>Triangle budget of the fused wood.</td></tr>
 <tr><td><code>skin_resolution</code></td><td>integer</td><td><code>130</code></td><td>Voxel resolution of the fused wood.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>4</code></td><td>Overall height (ignored when crown volumes are given).</td></tr>
 <tr><td><code>spread</code></td><td>number</td><td><code>0.75 x height</code></td><td>Crown width for the default single crown.</td></tr>
@@ -459,13 +462,25 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;facade&quot;,&quot;name&quot;:&quot;front&quot;,&quot;width&quot;:4,&quot;height&quot;:2.6,&quot;bays&quot;:3,&quot;door&quot;:1,&quot;arch&quot;:1,&quot;shutters&quot;:true}</code></pre></details>
+<details class="op" data-op="voxels lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). a way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. each character in a row is one block; different characters can have different colours."><summary><code class="opname">voxels</code><span class="sig"><b>layers</b>, view, cell, palette, smooth, detail, max_triangles</span><span class="sum">Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>layers</code></td><td>string[][]</td><td><span class="req">required</span></td><td>Layers of rows of characters. '.' or space is empty, anything else a filled block. View &quot;top&quot;: layers from the ground up, each a plan from above with the back row first. View &quot;front&quot;: layers from front to back, each a picture from the front with the top row first.</td></tr>
+<tr><td><code>view</code></td><td>top | front</td><td><code>top</code></td><td>How the layers are drawn. &quot;front&quot; is usually easier for things with a face or silhouette: draw the front elevation, repeat or vary it going back.</td></tr>
+<tr><td><code>cell</code></td><td>number</td><td><code>0.1</code></td><td>Size of one block.</td></tr>
+<tr><td><code>palette</code></td><td>object</td><td><code>none</code></td><td>Colour per character, e.g. {&quot;s&quot;:&quot;#e9b48e&quot;,&quot;h&quot;:&quot;#7b4626&quot;}.</td></tr>
+<tr><td><code>smooth</code></td><td>integer</td><td><code>3</code></td><td>0 keeps the cubes; higher rounds more (about half a block at 3).</td></tr>
+<tr><td><code>detail</code></td><td>integer</td><td><code>3</code></td><td>Surface samples per block when smoothing, 1 to 6.</td></tr>
+<tr><td><code>max_triangles</code></td><td>integer</td><td><code>2500</code></td><td>Triangle budget of the smooth result.</td></tr>
+</tbody></table></div>
+<p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
+<pre class="code"><code>{&quot;op&quot;:&quot;voxels&quot;,&quot;name&quot;:&quot;mushroom&quot;,&quot;view&quot;:&quot;front&quot;,&quot;cell&quot;:0.1,&quot;layers&quot;:[[&quot;......&quot;,&quot;.cccc.&quot;,&quot;..ss..&quot;,&quot;..ss..&quot;],[&quot;.cccc.&quot;,&quot;cccccc&quot;,&quot;..ss..&quot;,&quot;..ss..&quot;],[&quot;.cccc.&quot;,&quot;cccccc&quot;,&quot;..ss..&quot;,&quot;..ss..&quot;],[&quot;......&quot;,&quot;.cccc.&quot;,&quot;..ss..&quot;,&quot;..ss..&quot;]]}</code></pre></details>
 <details class="op" data-op="loft one smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. use it instead of stacking boxes and cylinders."><summary><code class="opname">loft</code><span class="sig">sections, rings, axis, segments, smooth, caps</span><span class="sum">One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. Each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. Use it instead of stacking boxes and cylinders.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>sections</code></td><td>object[]</td><td><code>none</code></td><td>Cross-sections in order along the axis: {&quot;at&quot;: position along the axis, &quot;size&quot;: [half width, half depth], &quot;offset&quot;: [u, v] centre shift (optional), &quot;square&quot;: 0 round to 1 boxy (optional)}. For axis z the size is [x, y]; for axis y it is [x, z]; for axis x it is [y, z].</td></tr>
 <tr><td><code>rings</code></td><td>[[x,y,z],...][]</td><td><code>none</code></td><td>Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order.</td></tr>
 <tr><td><code>axis</code></td><td>x | y | z</td><td><code>z</code></td><td>Direction the sections are stacked along.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>24</code></td><td>Points around each section.</td></tr>
-<tr><td><code>smooth</code></td><td>integer</td><td><code>3</code></td><td>Extra sections interpolated between each pair on a smooth curve (0 gives straight sides).</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Points around each section.</td></tr>
+<tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Extra sections interpolated between each pair on a smooth curve (0 gives straight sides).</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -482,8 +497,8 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>curl</code></td><td>number</td><td><code>0.15</code></td><td>Random sideways bend, 0 to 1.</td></tr>
 <tr><td><code>direction</code></td><td>[x,y,z]</td><td><code>surface normal</code></td><td>Direction to comb the strands toward.</td></tr>
 <tr><td><code>lean</code></td><td>number</td><td><code>0.5 with direction</code></td><td>How strongly they follow 'direction' instead of the surface normal, 0 to 1.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>6</code></td><td>Points around each strand.</td></tr>
-<tr><td><code>steps</code></td><td>integer</td><td><code>5</code></td><td>Points along each strand.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>4</code></td><td>Points around each strand.</td></tr>
+<tr><td><code>steps</code></td><td>integer</td><td><code>4</code></td><td>Points along each strand.</td></tr>
 <tr><td><code>seed</code></td><td>integer</td><td><code>1</code></td><td>Same seed, same layout.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -498,7 +513,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>resolution</code></td><td>integer</td><td><code>110</code></td><td>Grid cells along the longest side, 24 to 260.</td></tr>
 <tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Relaxation passes on the result.</td></tr>
 <tr><td><code>colors</code></td><td>boolean</td><td><code>on when limbs have colours</code></td><td>Flat colours on the skin, from each limb's `color`, or with `image` (off by default there) from the picture's colour areas.</td></tr>
-<tr><td><code>max_triangles</code></td><td>integer</td><td><code>500 per limb point, 4000 to 24000</code></td><td>Triangle budget; the skin is reduced to it. 0 keeps the full voxel density.</td></tr>
+<tr><td><code>max_triangles</code></td><td>integer</td><td><code>220 per limb point, 1200 to 6000</code></td><td>Triangle budget; the skin is reduced to it. 0 keeps the full voxel density.</td></tr>
 <tr><td><code>threshold</code></td><td>number</td><td><code>80</code></td><td>With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -752,7 +767,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>resolution</code></td><td>integer</td><td><code>96</code></td><td>Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles.</td></tr>
 <tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Relaxation passes on the result.</td></tr>
 <tr><td><code>keep_colors</code></td><td>boolean</td><td><code>true</code></td><td>Keep each part's colour on the fused skin (stored in a small palette texture).</td></tr>
-<tr><td><code>max_triangles</code></td><td>integer</td><td><code>3 x the parts, 3000 to 20000</code></td><td>Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density.</td></tr>
+<tr><td><code>max_triangles</code></td><td>integer</td><td><code>1.5 x the parts, 1200 to 6000</code></td><td>Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density.</td></tr>
 <tr><td><code>keep_sources</code></td><td>boolean</td><td><code>false</code></td><td>Keep the original parts as well.</td></tr>
 <tr><td><code>apply</code></td><td>boolean</td><td><code>false</code></td><td>Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result.</td></tr>
 <tr><td><code>path</code></td><td>string</td><td><code>&lt;name&gt;_fuse_preview.png</code></td><td>Where the before-and-after picture goes.</td></tr>
@@ -869,7 +884,7 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;optimize&quot;,&quot;object&quot;:&quot;rock&quot;,&quot;ratio&quot;:0.25,&quot;as&quot;:&quot;rock_low&quot;}</code></pre></details>
 </div>
-<div class="group" data-group><h3>Verify <span class="count">15</span></h3><p class="small">Look, measure, compare and judge. Only `spec` (and `variants` with `keep`) change anything.</p>
+<div class="group" data-group><h3>Verify <span class="count">16</span></h3><p class="small">Look, measure, compare and judge. Only `spec` (and `variants` with `keep`) change anything.</p>
 <details class="op" data-op="scene list every object with its size, position and counts."><summary><code class="opname">scene</code><span class="sig">no parameters</span><span class="sum">List every object with its size, position and counts.</span></summary>
 <pre class="code"><code>{&quot;op&quot;:&quot;scene&quot;}</code></pre></details>
 <details class="op" data-op="inspect full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. without an object it reports the whole scene and flags floating objects."><summary><code class="opname">inspect</code><span class="sig">object</span><span class="sum">Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. Without an object it reports the whole scene and flags floating objects.</span></summary>
@@ -912,6 +927,14 @@ footer { padding-block: 0 2.5rem; }
 <pre class="code"><code>{&quot;op&quot;:&quot;render&quot;,&quot;views&quot;:[&quot;iso&quot;,&quot;front&quot;],&quot;wireframe&quot;:true}</code></pre></details>
 <details class="op" data-op="review critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing uvs, failed spec checks. each finding has a suggested fix."><summary><code class="opname">review</code><span class="sig">no parameters</span><span class="sum">Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.</span></summary>
 <pre class="code"><code>{&quot;op&quot;:&quot;review&quot;}</code></pre></details>
+<details class="op" data-op="budget set the triangle budget for the whole model and see where the triangles go: each object's share of the triangles next to its share of the visible surface. call it first with a kind, again whenever a batch reports the model is over, and with `fit` to reduce the parts that are heavy for their size. with no parameters it only reports."><summary><code class="opname">budget</code><span class="sig">kind, triangles, fit, clear</span><span class="sum">Set the triangle budget for the whole model and see where the triangles go: each object's share of the triangles next to its share of the visible surface. Call it first with a kind, again whenever a batch reports the model is over, and with `fit` to reduce the parts that are heavy for their size. With no parameters it only reports.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>kind</code></td><td>string</td><td><code>none</code></td><td>Preset for a finished game asset: prop 1500, plant 2500, tree 5000, creature 5000, character 6000, building 5000, vehicle 7000, hero 12000, scene 20000.</td></tr>
+<tr><td><code>triangles</code></td><td>integer</td><td><code>none</code></td><td>Budget as a number, in place of a kind.</td></tr>
+<tr><td><code>fit</code></td><td>boolean</td><td><code>false</code></td><td>Reduce the objects that have more triangles than their part of the picture until the model fits: flat faces are merged first, then edges collapsed, at most two thirds off an object per pass. Objects with texture coordinates are left alone. Can be undone.</td></tr>
+<tr><td><code>clear</code></td><td>boolean</td><td><code>false</code></td><td>Remove the budget.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;budget&quot;,&quot;kind&quot;:&quot;prop&quot;}</code></pre></details>
 <details class="op" data-op="spec record what the finished object must satisfy. later results for that object report which checks pass, so progress is measured instead of judged by eye."><summary><code class="opname">spec</code><span class="sig"><b>object</b>, size, tolerance, watertight, no_issues, single_shell, max_triangles, min_triangles, volume, on_ground, min_thickness, has_uvs, touching, matches_reference, clear</span><span class="sum">Record what the finished object must satisfy. Later results for that object report which checks pass, so progress is measured instead of judged by eye.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>

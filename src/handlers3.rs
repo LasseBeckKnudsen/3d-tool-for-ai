@@ -778,8 +778,8 @@ pub fn op_strands(s: &mut Session, a: &Args) -> R {
     let on_name = a.str_req("on")?;
     let on = s.mesh(on_name)?.clone();
     let count = a.int_or("count", 40)?.clamp(1, 5000) as usize;
-    let seg = a.int_or("segments", 6)?.clamp(3, 24) as u32;
-    let steps = a.int_or("steps", 5)?.clamp(2, 24) as usize;
+    let seg = a.int_or("segments", 4)?.clamp(3, 24) as u32;
+    let steps = a.int_or("steps", 4)?.clamp(2, 24) as usize;
     crate::handlers::guard("strands", count * steps * seg as usize)?;
     let pair = |key: &str, d: (f64, f64)| -> Result<(f64, f64), KilnError> {
         match a.get(key) {
@@ -1155,7 +1155,7 @@ pub fn op_sculpt(s: &mut Session, a: &Args) -> R {
 /// How much of the build so far is untouched basic shapes. Read from the operation log.
 pub fn detail_note(s: &Session) -> Option<Value> {
     const PLAIN: &[&str] = &["box", "sphere", "icosphere", "cylinder", "cone", "capsule", "torus"];
-    const SHAPING: &[&str] = &["prism", "lathe", "tube", "loft", "reshape", "tree", "roof", "facade", "strands", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
+    const SHAPING: &[&str] = &["prism", "lathe", "tube", "loft", "reshape", "tree", "roof", "facade", "strands", "voxels", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
     fn walk(v: &Value, plain: &mut usize, shaped: &mut usize, sculpt: &mut usize) {
         let Some(op) = v.get("op").and_then(|o| o.as_str()) else { return };
         if op == "reset" {
@@ -1341,7 +1341,7 @@ pub fn op_fuse(s: &mut Session, a: &Args) -> R {
     let source_tris: usize = used.iter().filter_map(|n| s.mesh(n).ok()).map(|m| m.num_triangles()).sum();
     let budget = match a.get("max_triangles") {
         Some(_) => a.int_or("max_triangles", 0)? as usize,
-        None => (source_tris * 3).clamp(3000, 20000),
+        None => (source_tris * 3 / 2).clamp(1200, 6000),
     };
     let dense = m.num_triangles();
     if budget >= 200 && dense > budget {

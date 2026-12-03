@@ -19,6 +19,8 @@ USAGE
   kiln ops [NAME...] [--json]
       List every operation on one line each, or describe the named ones (or
       "selection") in full. Plain text; --json gives the same as JSON.
+  kiln guide [TOPIC...]
+      Print playbooks as plain text, several at once: kiln guide building plant
   kiln mcp [--project P] [--dir D]
       Serve the Model Context Protocol on stdio.
   kiln inspect FILE [--pretty]
@@ -49,13 +51,17 @@ START
   parts with sizes and colours, and renders it beside the reference:
     kiln do '{"op":"blockout","image":"ref.jpg","height":1.7}' --project m.kiln
   Plain boxes, spheres and cylinders are for blocking out only; the steps from
-  blockout to finished asset: kiln do '{"op":"guide","topic":"detail"}'
+  blockout to finished asset: kiln guide detail
   There is a recipe per kind of subject. Read yours before building:
-    kiln do '{"op":"guide","topic":"humanoid"}'   (or creature, plant,
-    building, nature, vehicle, environment, prop)
+    kiln guide humanoid   (or creature, plant, building, nature, vehicle,
+    environment, prop; several at once is fine)
   Generators do the heavy lifting: tree, facade, roof, strands, skin, loft.
-  Which tool for which job: kiln do '{"op":"guide","topic":"tools"}'
-  Soft or irregular shapes:  kiln do '{"op":"guide","topic":"organic"}'
+  Which tool for which job: kiln guide tools
+  Soft or irregular shapes:  kiln guide organic
+  These models are for games. Set a triangle budget first:
+    kiln do '{"op":"budget","kind":"building"}' --project m.kiln
+  Every batch then reports the total against it. Extra triangles must show
+  clearly in the render, or they are a loss. Rules: kiln guide game_asset
 
 MANY INSTANCES
   kiln has no server and no shared state: every call is its own process
@@ -231,6 +237,22 @@ fn main() -> ExitCode {
             }
             Err(e) => usage_error(&e),
         },
+        "guide" => {
+            // Plain text, several topics in one call: cheaper to read than JSON.
+            let topics: Vec<&str> = if c.positional.is_empty() { vec!["start"] } else { c.positional.iter().map(|s| s.as_str()).collect() };
+            for t in &topics {
+                let Some(v) = kiln::guide::playbook(t) else {
+                    return usage_error(&format!("unknown guide topic '{t}'. Topics: {}", kiln::guide::TOPICS.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")));
+                };
+                println!("{}", t.to_uppercase());
+                for s in v["steps"].as_array().into_iter().flatten() {
+                    println!("- {}", s.as_str().unwrap_or(""));
+                }
+                println!();
+            }
+            println!("Topics: {}", kiln::guide::TOPICS.iter().map(|t| t.0).collect::<Vec<_>>().join(", "));
+            ExitCode::SUCCESS
+        }
         "run" => {
             let mut input = String::new();
             let res = match c.positional.first().map(|s| s.as_str()) {

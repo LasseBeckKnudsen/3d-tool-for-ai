@@ -50,6 +50,8 @@ pub struct Scene {
     pub objects: Vec<(String, Object)>,
     /// Acceptance checks per object name ("" for the whole scene), set with `spec`.
     pub specs: Vec<(String, Value)>,
+    /// Triangle budget for the whole model, set with `budget`.
+    pub budget: Option<u64>,
 }
 
 impl Scene {
@@ -541,6 +543,11 @@ impl Session {
                     }
                     results.push(v);
                 }
+                // An operation that found nothing to do is not a reason to throw away the rest of the batch.
+                Err(e) if e.code == "E_NO_OP" && ops.len() > 1 => {
+                    let opname = op.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+                    results.push(json!({"op": opname, "ok": true, "skipped": true, "warning": e.message, "note": "nothing changed for this operation; the rest of the batch ran"}));
+                }
                 Err(e) => {
                     let rolled_back = atomic && i > 0;
                     if atomic {
@@ -561,7 +568,11 @@ impl Session {
                 }
             }
         }
-        json!({"ok": true, "results": results})
+        let mut out = json!({"ok": true, "results": results});
+        if let Some(t) = crate::budget::status(self) {
+            out["triangles"] = t;
+        }
+        out
     }
 
     pub fn undo(&mut self, steps: usize) -> Result<usize, KilnError> {
@@ -597,10 +608,10 @@ impl Session {
     // ---------------------------------------------------------------- persistence
 
     pub fn to_project(&self) -> Value {
-        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc)})).collect();
+        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc), "budget": sc.budget})).collect();
         json!({
             "kiln_project": 2, "units": "unitless (metres by convention)", "up_axis": "z", "log": self.log,
-            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "checkpoints": checkpoints,
+            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "budget": self.scene.budget, "checkpoints": checkpoints,
         })
     }
 
@@ -723,6 +734,7 @@ fn scene_from(v: &Value) -> Result<Scene, KilnError> {
             scene.specs.push((n.to_string(), sp.clone()));
         }
     }
+    scene.budget = v.get("budget").and_then(|b| b.as_u64());
     Ok(scene)
 }
 
