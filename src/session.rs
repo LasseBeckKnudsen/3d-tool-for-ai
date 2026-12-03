@@ -1,0 +1,522 @@
+//! Session state and the operation dispatcher. A session is a scene (named objects)
+//! plus the log of operations that built it. Operations are plain JSON objects:
+//! `{"op": "box", "name": "body", "size": [2, 1, 1]}`.
+
+use crate::analysis::{self, v3json, Report};
+use crate::mesh::{Mesh, V3};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct KilnError {
+    pub code: &'static str,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl KilnError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        KilnError { code, message: message.into(), hint: None }
+    }
+    pub fn hint(mut self, h: impl Into<String>) -> Self {
+        self.hint = Some(h.into());
+        self
+    }
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"code": self.code, "message": self.message});
+        if let Some(h) = &self.hint {
+            v["hint"] = json!(h);
+        }
+        v
+    }
+}
+
+pub type R = Result<Value, KilnError>;
+
+#[derive(Clone)]
+pub struct Object {
+    pub mesh: Arc<Mesh>,
+    pub color: Option<[f32; 3]>,
+}
+
+#[derive(Clone, Default)]
+pub struct Scene {
+    pub objects: Vec<(String, Object)>,
+}
+
+impl Scene {
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.objects.iter().position(|(n, _)| n == name)
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.objects.iter().map(|(n, _)| n.clone()).collect()
+    }
+    pub fn color_of(&self, i: usize) -> [f32; 3] {
+        self.objects[i].1.color.unwrap_or(crate::render::PALETTE[i % crate::render::PALETTE.len()])
+    }
+}
+
+pub struct Session {
+    pub scene: Scene,
+    /// Every successful mutating operation, in order. Replaying it rebuilds the scene.
+    pub log: Vec<Value>,
+    /// Scene snapshots taken before each log entry (cheap: meshes are shared).
+    history: Vec<Scene>,
+    /// Relative paths in import, export and render resolve against this directory.
+    pub base_dir: PathBuf,
+    render_counter: u32,
+}
+
+/// Parameter description used for validation and for the generated documentation.
+pub struct P {
+    pub name: &'static str,
+    pub ty: &'static str,
+    pub req: bool,
+    pub default: &'static str,
+    pub doc: &'static str,
+}
+
+pub const fn req(name: &'static str, ty: &'static str, doc: &'static str) -> P {
+    P { name, ty, req: true, default: "", doc }
+}
+pub const fn opt(name: &'static str, ty: &'static str, default: &'static str, doc: &'static str) -> P {
+    P { name, ty, req: false, default, doc }
+}
+
+pub struct OpDef {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub summary: &'static str,
+    pub params: &'static [P],
+    /// Creates an object: also accepts the shared placement parameters.
+    pub creates: bool,
+    pub mutates: bool,
+    pub run: fn(&mut Session, &Args) -> R,
+    pub example: &'static str,
+}
+
+pub const CREATE_PARAMS: &[P] = &[
+    opt("name", "string", "auto", "Unique object name. Auto-generated (e.g. box_1) when omitted; the result reports it."),
+    opt("at", "vec3", "[0,0,0]", "Where to put the object (translation applied last)."),
+    opt("rotate", "vec3", "[0,0,0]", "Rotation in degrees about X, then Y, then Z, applied before placement."),
+    opt("anchor", "string", "origin", "origin: keep the shape's native origin. bottom: centre it in X/Y and rest its lowest point on `at`. center: put its bounding-box centre on `at`."),
+    opt("color", "color", "auto", "[r,g,b] in 0..1 or \"#rrggbb\". Used in renders and glTF/PLY export."),
+    opt("replace", "boolean", "false", "Overwrite an existing object of the same name instead of failing."),
+];
+
+pub struct Args<'a> {
+    pub op: &'static str,
+    pub map: &'a Map<String, Value>,
+}
+
+impl<'a> Args<'a> {
+    fn bad(&self, key: &str, want: &str) -> KilnError {
+        KilnError::new("E_PARAM", format!("{}: parameter '{key}' must be {want}, got {}", self.op, self.map.get(key).map(|v| v.to_string()).unwrap_or_default()))
+    }
+    pub fn get(&self, key: &str) -> Option<&'a Value> {
+        self.map.get(key).filter(|v| !v.is_null())
+    }
+    pub fn has(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+    pub fn num(&self, key: &str) -> Result<Option<f64>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_f64().filter(|f| f.is_finite()).map(Some).ok_or_else(|| self.bad(key, "a number")),
+        }
+    }
+    pub fn num_or(&self, key: &str, d: f64) -> Result<f64, KilnError> {
+        Ok(self.num(key)?.unwrap_or(d))
+    }
+    pub fn num_req(&self, key: &str) -> Result<f64, KilnError> {
+        self.num(key)?.ok_or_else(|| KilnError::new("E_MISSING_PARAM", format!("{}: missing required parameter '{key}'", self.op)))
+    }
+    /// A number that must be greater than zero.
+    pub fn pos(&self, key: &str, d: f64) -> Result<f64, KilnError> {
+        let v = self.num_or(key, d)?;
+        if v <= 0.0 {
+            return Err(KilnError::new("E_PARAM", format!("{}: '{key}' must be greater than 0, got {v}", self.op)));
+        }
+        Ok(v)
+    }
+    pub fn int_or(&self, key: &str, d: u32) -> Result<u32, KilnError> {
+        match self.get(key) {
+            None => Ok(d),
+            Some(v) => v.as_u64().map(|u| u.min(u32::MAX as u64) as u32).ok_or_else(|| self.bad(key, "a non-negative integer")),
+        }
+    }
+    pub fn bool_or(&self, key: &str, d: bool) -> Result<bool, KilnError> {
+        match self.get(key) {
+            None => Ok(d),
+            Some(v) => v.as_bool().ok_or_else(|| self.bad(key, "true or false")),
+        }
+    }
+    pub fn str(&self, key: &str) -> Result<Option<&'a str>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_str().map(Some).ok_or_else(|| self.bad(key, "a string")),
+        }
+    }
+    pub fn str_req(&self, key: &str) -> Result<&'a str, KilnError> {
+        self.str(key)?.ok_or_else(|| KilnError::new("E_MISSING_PARAM", format!("{}: missing required parameter '{key}'", self.op)))
+    }
+    pub fn vec3(&self, key: &str) -> Result<Option<V3>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => parse_vec3(v).map(Some).ok_or_else(|| self.bad(key, "[x, y, z]")),
+        }
+    }
+    /// A vec3, or a single number meaning the same value on all three axes.
+    pub fn vec3_or_scalar(&self, key: &str) -> Result<Option<V3>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_f64().map(V3::splat).or_else(|| parse_vec3(v)).map(Some).ok_or_else(|| self.bad(key, "a number or [x, y, z]")),
+        }
+    }
+    pub fn axis(&self, key: &str, d: usize) -> Result<usize, KilnError> {
+        match self.str(key)? {
+            None => Ok(d),
+            Some("x") | Some("X") => Ok(0),
+            Some("y") | Some("Y") => Ok(1),
+            Some("z") | Some("Z") => Ok(2),
+            Some(_) => Err(self.bad(key, "\"x\", \"y\" or \"z\"")),
+        }
+    }
+    pub fn strings(&self, key: &str) -> Result<Option<Vec<String>>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(vec![s.clone()])),
+            Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(String::from)).collect::<Option<Vec<_>>>().map(Some).ok_or_else(|| self.bad(key, "a list of strings")),
+            Some(_) => Err(self.bad(key, "a list of strings")),
+        }
+    }
+    pub fn color(&self, key: &str) -> Result<Option<[f32; 3]>, KilnError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => {
+                let h = s.trim_start_matches('#');
+                if h.len() == 6 {
+                    if let Ok(n) = u32::from_str_radix(h, 16) {
+                        return Ok(Some([((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0]));
+                    }
+                }
+                Err(self.bad(key, "[r, g, b] in 0..1 or \"#rrggbb\""))
+            }
+            Some(v) => parse_vec3(v)
+                .map(|c| Some([c.x.clamp(0.0, 1.0) as f32, c.y.clamp(0.0, 1.0) as f32, c.z.clamp(0.0, 1.0) as f32]))
+                .ok_or_else(|| self.bad(key, "[r, g, b] in 0..1 or \"#rrggbb\"")),
+        }
+    }
+}
+
+pub fn parse_vec3(v: &Value) -> Option<V3> {
+    let a = v.as_array().filter(|a| a.len() == 3)?;
+    let p = V3::new(a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?);
+    p.is_finite().then_some(p)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + (a[i - 1] != b[j - 1]) as usize));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+pub fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    options.map(|o| (levenshtein(name, o), o)).filter(|(d, o)| *d <= (o.len().max(name.len()) / 2).max(2)).min_by_key(|(d, _)| *d).map(|(_, o)| o)
+}
+
+impl Session {
+    pub fn new(base_dir: PathBuf) -> Self {
+        Session { scene: Scene::default(), log: Vec::new(), history: Vec::new(), base_dir, render_counter: 0 }
+    }
+
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        let p = PathBuf::from(path);
+        if p.is_absolute() { p } else { self.base_dir.join(p) }
+    }
+
+    pub fn next_render_path(&mut self) -> PathBuf {
+        self.render_counter += 1;
+        self.base_dir.join(format!("kiln_render_{:03}.png", self.render_counter))
+    }
+
+    pub fn not_found(&self, name: &str) -> KilnError {
+        let names = self.scene.names();
+        let mut e = KilnError::new("E_NOT_FOUND", format!("no object named '{name}'"));
+        e.hint = Some(match closest(name, names.iter().map(|s| s.as_str())) {
+            Some(c) => format!("did you mean '{c}'? Objects in the scene: {}", names.join(", ")),
+            None if names.is_empty() => "the scene is empty; create an object first (e.g. {\"op\":\"box\"})".into(),
+            None => format!("objects in the scene: {}", names.join(", ")),
+        });
+        e
+    }
+
+    pub fn mesh(&self, name: &str) -> Result<&Mesh, KilnError> {
+        self.scene.index(name).map(|i| &*self.scene.objects[i].1.mesh).ok_or_else(|| self.not_found(name))
+    }
+
+    pub fn mesh_mut(&mut self, name: &str) -> Result<&mut Mesh, KilnError> {
+        match self.scene.index(name) {
+            Some(i) => Ok(Arc::make_mut(&mut self.scene.objects[i].1.mesh)),
+            None => Err(self.not_found(name)),
+        }
+    }
+
+    pub fn set_mesh(&mut self, name: &str, mesh: Mesh) -> Result<(), KilnError> {
+        match self.scene.index(name) {
+            Some(i) => {
+                self.scene.objects[i].1.mesh = Arc::new(mesh);
+                Ok(())
+            }
+            None => Err(self.not_found(name)),
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> Result<Object, KilnError> {
+        match self.scene.index(name) {
+            Some(i) => Ok(self.scene.objects.remove(i).1),
+            None => Err(self.not_found(name)),
+        }
+    }
+
+    pub fn unique_name(&self, prefix: &str) -> String {
+        (1..).map(|i| format!("{prefix}_{i}")).find(|n| self.scene.index(n).is_none()).unwrap()
+    }
+
+    /// Add an object, failing on a name clash unless `replace` is set.
+    pub fn add(&mut self, name: Option<&str>, prefix: &str, mesh: Mesh, color: Option<[f32; 3]>, replace: bool) -> Result<String, KilnError> {
+        let name = match name {
+            Some(n) if n.trim().is_empty() => return Err(KilnError::new("E_PARAM", "object name must not be empty")),
+            Some(n) => n.to_string(),
+            None => self.unique_name(prefix),
+        };
+        let obj = Object { mesh: Arc::new(mesh), color };
+        match self.scene.index(&name) {
+            Some(i) if replace => self.scene.objects[i].1 = obj,
+            Some(_) => {
+                return Err(KilnError::new("E_EXISTS", format!("an object named '{name}' already exists"))
+                    .hint("pick another name, pass \"replace\": true, or omit the name to get a generated one"))
+            }
+            None => self.scene.objects.push((name.clone(), obj)),
+        }
+        Ok(name)
+    }
+
+    pub fn report(&self, name: &str, full: bool) -> Result<Report, KilnError> {
+        let m = self.mesh(name)?;
+        let opt = analysis::Options { self_intersections: full || m.num_triangles() <= 30_000, max_samples: if full { 8 } else { 0 } };
+        Ok(analysis::analyze(m, &opt))
+    }
+
+    /// Compact health summary of an object, attached to every mutating result.
+    pub fn brief(&self, name: &str) -> Value {
+        self.report(name, false).map(|r| r.brief()).unwrap_or(Value::Null)
+    }
+
+    // ---------------------------------------------------------------- execution
+
+    /// Run one operation. Mutating operations are logged and can be undone.
+    pub fn exec(&mut self, op: &Value) -> R {
+        let map = op.as_object().ok_or_else(|| KilnError::new("E_PARAM", "an operation must be a JSON object such as {\"op\": \"box\", \"size\": 1}"))?;
+        let name = map.get("op").and_then(|v| v.as_str()).ok_or_else(|| {
+            KilnError::new("E_PARAM", "operation is missing the \"op\" field").hint("call `ops` to list available operations")
+        })?;
+        let ops = crate::handlers::ops();
+        let def = ops.iter().find(|d| d.name == name).ok_or_else(|| {
+            let mut e = KilnError::new("E_UNKNOWN_OP", format!("unknown operation '{name}'"));
+            e.hint = Some(match closest(name, ops.iter().map(|d| d.name)) {
+                Some(c) => format!("did you mean '{c}'? Call `ops` for the full list"),
+                None => "call `ops` for the full list".into(),
+            });
+            e
+        })?;
+        // Strict parameter check: a misspelt parameter is an error, never silently ignored.
+        for k in map.keys() {
+            if k == "op" {
+                continue;
+            }
+            let known = def.params.iter().chain(if def.creates { CREATE_PARAMS.iter() } else { [].iter() });
+            let names: Vec<&str> = known.map(|p| p.name).collect();
+            if !names.contains(&k.as_str()) {
+                let mut e = KilnError::new("E_UNKNOWN_PARAM", format!("{name}: unknown parameter '{k}'"));
+                e.hint = Some(match closest(k, names.iter().copied()) {
+                    Some(c) => format!("did you mean '{c}'? Valid parameters: {}", names.join(", ")),
+                    None => format!("valid parameters: {}", names.join(", ")),
+                });
+                return Err(e);
+            }
+        }
+        for p in def.params.iter().filter(|p| p.req) {
+            if map.get(p.name).map_or(true, |v| v.is_null()) {
+                return Err(KilnError::new("E_MISSING_PARAM", format!("{name}: missing required parameter '{}' ({}): {}", p.name, p.ty, p.doc))
+                    .hint(format!("example: {}", def.example)));
+            }
+        }
+        let args = Args { op: def.name, map };
+        if !def.mutates {
+            return (def.run)(self, &args);
+        }
+        let before = self.scene.clone();
+        match (def.run)(self, &args) {
+            Ok(v) => {
+                if self.history.len() == self.log.len() {
+                    self.history.push(before);
+                }
+                self.log.push(op.clone());
+                Ok(v)
+            }
+            Err(e) => {
+                self.scene = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Run a list of operations. With `atomic`, a failure rolls the whole batch back.
+    pub fn run_batch(&mut self, ops: &[Value], atomic: bool) -> Value {
+        let (scene0, log0, hist0) = (self.scene.clone(), self.log.len(), self.history.len());
+        let mut results = Vec::with_capacity(ops.len());
+        for (i, op) in ops.iter().enumerate() {
+            match self.exec(op) {
+                Ok(mut v) => {
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("ok".into(), json!(true));
+                    }
+                    results.push(v);
+                }
+                Err(e) => {
+                    let rolled_back = atomic && i > 0;
+                    if atomic {
+                        self.scene = scene0;
+                        self.log.truncate(log0);
+                        self.history.truncate(hist0);
+                    }
+                    let opname = op.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+                    return json!({
+                        "ok": false,
+                        "failed_index": i,
+                        "failed_op": opname,
+                        "error": e.to_json(),
+                        "rolled_back": rolled_back,
+                        "note": if rolled_back { "no operation in this batch was applied" } else if atomic { "nothing was changed" } else { "operations before the failed one were applied" },
+                        "results": results,
+                    });
+                }
+            }
+        }
+        json!({"ok": true, "results": results})
+    }
+
+    pub fn undo(&mut self, steps: usize) -> Result<usize, KilnError> {
+        if self.log.is_empty() {
+            return Err(KilnError::new("E_NOTHING_TO_UNDO", "there is nothing to undo"));
+        }
+        let steps = steps.clamp(1, self.log.len());
+        let target = self.log.len() - steps;
+        if self.history.len() == self.log.len() {
+            self.scene = self.history[target].clone();
+            self.history.truncate(target);
+            self.log.truncate(target);
+        } else {
+            // History was not kept (project loaded from disk): rebuild by replaying the log.
+            let log: Vec<Value> = self.log[..target].to_vec();
+            self.replay(&log)?;
+        }
+        Ok(steps)
+    }
+
+    /// Rebuild the scene from an operation log.
+    pub fn replay(&mut self, log: &[Value]) -> Result<(), KilnError> {
+        self.scene = Scene::default();
+        self.log.clear();
+        self.history.clear();
+        for (i, op) in log.iter().enumerate() {
+            self.exec(op).map_err(|e| KilnError::new("E_REPLAY", format!("replay failed at step {i}: {}", e.message)))?;
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- persistence
+
+    pub fn to_project(&self) -> Value {
+        let objects: Vec<Value> = self
+            .scene
+            .objects
+            .iter()
+            .map(|(name, o)| {
+                let m = &o.mesh;
+                let pos: Vec<f64> = m.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect();
+                let sizes: Vec<u32> = m.faces().map(|f| f.len() as u32).collect();
+                json!({"name": name, "color": o.color, "positions": pos, "face_sizes": sizes, "indices": m.corners})
+            })
+            .collect();
+        json!({"kiln_project": 1, "units": "unitless (metres by convention)", "up_axis": "z", "log": self.log, "objects": objects})
+    }
+
+    pub fn load_project(&mut self, v: &Value) -> Result<(), KilnError> {
+        let bad = |m: &str| KilnError::new("E_IO", format!("invalid project file: {m}"));
+        if v.get("kiln_project").is_none() {
+            return Err(bad("missing kiln_project version"));
+        }
+        let mut scene = Scene::default();
+        for o in v.get("objects").and_then(|o| o.as_array()).ok_or_else(|| bad("missing objects"))? {
+            let name = o.get("name").and_then(|n| n.as_str()).ok_or_else(|| bad("object without a name"))?;
+            let pos: Vec<f64> = serde_json::from_value(o.get("positions").cloned().unwrap_or_default()).map_err(|_| bad("positions"))?;
+            let sizes: Vec<u32> = serde_json::from_value(o.get("face_sizes").cloned().unwrap_or_default()).map_err(|_| bad("face_sizes"))?;
+            let idx: Vec<u32> = serde_json::from_value(o.get("indices").cloned().unwrap_or_default()).map_err(|_| bad("indices"))?;
+            let mut m = Mesh::with_positions(pos.chunks_exact(3).map(|c| V3::new(c[0], c[1], c[2])).collect());
+            let mut at = 0usize;
+            for s in sizes {
+                let f = idx.get(at..at + s as usize).ok_or_else(|| bad("indices shorter than face_sizes"))?;
+                if f.iter().any(|&i| i as usize >= m.num_verts()) {
+                    return Err(bad("face index out of range"));
+                }
+                m.push_face(f);
+                at += s as usize;
+            }
+            let color: Option<[f32; 3]> = o.get("color").and_then(|c| serde_json::from_value(c.clone()).ok());
+            scene.objects.push((name.to_string(), Object { mesh: Arc::new(m), color }));
+        }
+        self.scene = scene;
+        self.log = v.get("log").and_then(|l| l.as_array()).cloned().unwrap_or_default();
+        self.history.clear();
+        Ok(())
+    }
+
+    pub fn scene_summary(&self) -> Value {
+        let mut lo_hi: Option<(V3, V3)> = None;
+        let objects: Vec<Value> = self
+            .scene
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, (name, o))| {
+                let m = &o.mesh;
+                if let Some((lo, hi)) = m.bbox() {
+                    lo_hi = Some(match lo_hi {
+                        Some((a, b)) => (a.min(lo), b.max(hi)),
+                        None => (lo, hi),
+                    });
+                }
+                let mut v = json!({"name": name, "vertices": m.num_verts(), "faces": m.num_faces(), "triangles": m.num_triangles(), "color": self.scene.color_of(i)});
+                if let Some((lo, hi)) = m.bbox() {
+                    v["bbox"] = json!({"min": v3json(lo), "max": v3json(hi), "size": v3json(hi - lo), "center": v3json((lo + hi) * 0.5)});
+                }
+                v
+            })
+            .collect();
+        let mut v = json!({"object_count": objects.len(), "objects": objects, "undo_steps_available": self.log.len(), "conventions": "Z up, right-handed, front view looks along +Y, units are unitless (metres by convention), angles in degrees"});
+        if let Some((lo, hi)) = lo_hi {
+            v["bbox"] = json!({"min": v3json(lo), "max": v3json(hi), "size": v3json(hi - lo)});
+        }
+        v
+    }
+}

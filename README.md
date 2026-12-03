@@ -1,0 +1,72 @@
+# Kiln
+
+A headless 3D modeling tool built for AI agents. No window, no viewport, no human UI.
+An agent sends JSON operations and gets back JSON results, a health check on every
+change, and rendered previews it can look at.
+
+![A four-view preview rendered by kiln](docs/preview.png)
+
+The small box in that image was broken on purpose. Kiln drew the open edge in red, the
+flipped faces' edges in yellow and the visible inside face in magenta.
+
+## Why
+
+Blender was made for people, and agents reach it through a thin bridge. Its tools act on
+a hidden selection, an active object and a mode; operators return only a status; and
+checking the result means taking a screenshot. Kiln keeps the modeling ideas and drops
+the human layer:
+
+- **No ambient state.** Every operation names its object and its faces.
+- **A health summary on every change**: size, bounding box, watertight, issue codes.
+- **Strict input.** A misspelt parameter, an empty selection or a no-op is an error with
+  a hint, never silently ignored.
+- **Verification built in.** Labelled multi-view renders with defects drawn on them,
+  plus statistics and 13 issue checks that each name their fix.
+- **Atomic batches and undo.** A failed batch changes nothing.
+
+## Build
+
+```
+cargo build --release      # one binary: target/release/kiln
+cargo test --release
+```
+
+Pure Rust, no GPU and no system libraries, so it builds the same on Linux, macOS and Windows.
+
+## Use from a shell
+
+```
+kiln run examples/mug.json --dir out
+kiln do '[{"op":"box","name":"body","size":[2,1,1]},{"op":"render"}]'
+kiln ops                 # every operation, as JSON
+kiln ops extrude         # one operation in full, with an example
+kiln inspect part.stl    # statistics and issues for a file
+kiln render part.stl -o part.png
+```
+
+Add `--project model.kiln` to keep one model across separate invocations.
+
+## Use over MCP
+
+```json
+{"mcpServers": {"kiln": {"command": "kiln", "args": ["mcp", "--project", "model.kiln", "--dir", "out"]}}}
+```
+
+Six tools: `kiln_run`, `kiln_ops`, `kiln_render`, `kiln_inspect`, `kiln_scene`, `kiln_undo`.
+
+## Reference
+
+[docs/reference.html](docs/reference.html) documents every MCP tool, CLI command and
+operation, the verification features, the file formats and the architecture. It is
+generated from the operation table inside the binary:
+
+```
+cargo run --release -- reference > docs/reference.html
+```
+
+A test fails when that file is stale, so the reference cannot drift from the code.
+
+## Blender
+
+Blender's source was studied for ideas (notes in [docs/blender-study.md](docs/blender-study.md)).
+No Blender code is used. Booleans run on [manifold-rust](https://crates.io/crates/manifold-rust) (Apache-2.0).

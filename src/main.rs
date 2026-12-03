@@ -1,0 +1,241 @@
+use kiln::handlers;
+use kiln::mcp::Server;
+use kiln::session::Session;
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const HELP: &str = r#"kiln - headless 3D modeling for AI agents. JSON in, JSON out, no UI.
+
+USAGE
+  kiln run [FILE|-] [--project P] [--dir D] [--no-atomic] [--pretty]
+      Run operations from a JSON file or stdin. The input is an array of
+      operations, one operation object, or {"ops": [...], "atomic": bool}.
+  kiln do '<json>' [--project P] [--dir D] [--pretty]
+      Run operations given inline.
+  kiln ops [NAME] [--pretty]
+      List every operation, or describe one (or "selection") in full.
+  kiln mcp [--project P] [--dir D]
+      Serve the Model Context Protocol on stdio.
+  kiln inspect FILE [--pretty]
+      Report statistics and issues for a mesh file (.glb .obj .stl .ply).
+  kiln render FILE [-o OUT.png] [--wireframe] [--size N]
+      Render a multi-view preview of a mesh file.
+  kiln convert IN OUT
+      Convert between mesh formats (.glb .obj .stl .ply).
+  kiln replay PROJECT [--pretty]
+      Rebuild a project from its operation log and report the result.
+  kiln reference
+      Print the HTML reference page (every tool, operation and the architecture).
+
+OPTIONS
+  --project P   Load the scene from P before running and save it afterwards, so
+                separate invocations continue the same model. Created if missing.
+  --dir D       Directory that relative import, export and render paths use.
+                Default: the current directory.
+  --pretty      Indent the JSON output.
+
+EXIT CODES
+  0 success    1 an operation failed (details in the JSON)    2 bad usage
+
+EXAMPLE
+  kiln do '[{"op":"box","name":"body","size":[2,1,1],"anchor":"bottom"},
+            {"op":"cylinder","name":"hole","radius":0.3,"height":3},
+            {"op":"boolean","object":"body","tool":"hole","mode":"difference"},
+            {"op":"render"},{"op":"export","path":"body.glb"}]'
+"#;
+
+struct Cli {
+    positional: Vec<String>,
+    project: Option<PathBuf>,
+    dir: Option<PathBuf>,
+    out: Option<String>,
+    size: Option<u32>,
+    pretty: bool,
+    atomic: bool,
+    wireframe: bool,
+}
+
+fn parse(args: &[String]) -> Result<Cli, String> {
+    let mut c = Cli { positional: vec![], project: None, dir: None, out: None, size: None, pretty: false, atomic: true, wireframe: false };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
+        match a.as_str() {
+            "--project" | "-p" => c.project = Some(PathBuf::from(val("--project")?)),
+            "--dir" | "-d" => c.dir = Some(PathBuf::from(val("--dir")?)),
+            "-o" | "--out" => c.out = Some(val("-o")?),
+            "--size" => c.size = Some(val("--size")?.parse().map_err(|_| "--size needs an integer")?),
+            "--pretty" => c.pretty = true,
+            "--no-atomic" => c.atomic = false,
+            "--wireframe" => c.wireframe = true,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            _ => c.positional.push(a.clone()),
+        }
+    }
+    Ok(c)
+}
+
+fn print(v: &Value, pretty: bool) {
+    let s = if pretty { serde_json::to_string_pretty(v) } else { serde_json::to_string(v) };
+    println!("{}", s.unwrap_or_default());
+}
+
+fn usage_error(msg: &str) -> ExitCode {
+    print(&json!({"ok": false, "error": {"code": "E_USAGE", "message": msg, "hint": "run `kiln help`"}}), false);
+    ExitCode::from(2)
+}
+
+fn open_session(c: &Cli) -> Result<Session, String> {
+    let dir = c.dir.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut s = Session::new(dir);
+    if let Some(p) = &c.project {
+        if p.exists() {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("cannot read project {}: {e}", p.display()))?;
+            let v: Value = serde_json::from_str(&text).map_err(|e| format!("project {} is not valid JSON: {e}", p.display()))?;
+            s.load_project(&v).map_err(|e| e.message)?;
+        }
+    }
+    Ok(s)
+}
+
+fn save_session(c: &Cli, s: &Session) -> Result<(), String> {
+    if let Some(p) = &c.project {
+        let text = serde_json::to_string(&s.to_project()).map_err(|e| e.to_string())?;
+        std::fs::write(p, text).map_err(|e| format!("cannot write project {}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+fn run_ops(c: &Cli, input: &str) -> ExitCode {
+    let v: Value = match serde_json::from_str(input) {
+        Ok(v) => v,
+        Err(e) => return usage_error(&format!("the operations are not valid JSON: {e}")),
+    };
+    let (ops, atomic) = match &v {
+        Value::Array(a) => (a.clone(), c.atomic),
+        Value::Object(o) if o.contains_key("ops") => (
+            o["ops"].as_array().cloned().unwrap_or_default(),
+            o.get("atomic").and_then(|a| a.as_bool()).unwrap_or(c.atomic),
+        ),
+        Value::Object(_) => (vec![v.clone()], c.atomic),
+        _ => return usage_error("expected an array of operations or one operation object"),
+    };
+    let mut s = match open_session(c) {
+        Ok(s) => s,
+        Err(e) => return usage_error(&e),
+    };
+    let result = s.run_batch(&ops, atomic);
+    if let Err(e) = save_session(c, &s) {
+        return usage_error(&e);
+    }
+    print(&result, c.pretty);
+    if result["ok"] == json!(true) { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first().map(|s| s.as_str()) else {
+        print!("{HELP}");
+        return ExitCode::from(2);
+    };
+    let c = match parse(&args[1..]) {
+        Ok(c) => c,
+        Err(e) => return usage_error(&e),
+    };
+    match cmd {
+        "help" | "--help" | "-h" => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        "version" | "--version" | "-V" => {
+            println!("kiln {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        "reference" => {
+            print!("{}", kiln::reference::html());
+            ExitCode::SUCCESS
+        }
+        "ops" => match handlers::describe(c.positional.first().map(|s| s.as_str())) {
+            Ok(v) => {
+                print(&v, c.pretty);
+                ExitCode::SUCCESS
+            }
+            Err(e) => usage_error(&e),
+        },
+        "run" => {
+            let mut input = String::new();
+            let res = match c.positional.first().map(|s| s.as_str()) {
+                None | Some("-") => std::io::stdin().read_to_string(&mut input).map(|_| ()),
+                Some(f) => std::fs::read_to_string(f).map(|s| input = s),
+            };
+            if let Err(e) = res {
+                return usage_error(&format!("cannot read the operations: {e}"));
+            }
+            run_ops(&c, &input)
+        }
+        "do" => match c.positional.first() {
+            Some(j) => run_ops(&c, j),
+            None => usage_error("`kiln do` needs a JSON argument"),
+        },
+        "mcp" => {
+            let session = match open_session(&c) {
+                Ok(s) => s,
+                Err(e) => return usage_error(&e),
+            };
+            Server { session, project: c.project.clone() }.serve();
+            ExitCode::SUCCESS
+        }
+        "inspect" | "render" | "convert" => {
+            let Some(file) = c.positional.first() else { return usage_error(&format!("`kiln {cmd}` needs a mesh file")) };
+            let mut ops = vec![json!({"op": "import", "path": file})];
+            match cmd {
+                "inspect" => ops.push(json!({"op": "inspect"})),
+                "render" => {
+                    let mut r = json!({"op": "render", "wireframe": c.wireframe});
+                    if let Some(o) = &c.out {
+                        r["path"] = json!(o);
+                    }
+                    if let Some(s) = c.size {
+                        r["size"] = json!(s);
+                    }
+                    ops.push(r);
+                }
+                _ => match c.positional.get(1).or(c.out.as_ref()) {
+                    Some(out) => ops.push(json!({"op": "export", "path": out})),
+                    None => return usage_error("`kiln convert` needs an output file"),
+                },
+            }
+            let mut s = match open_session(&c) {
+                Ok(s) => s,
+                Err(e) => return usage_error(&e),
+            };
+            let result = s.run_batch(&ops, true);
+            let ok = result["ok"] == json!(true);
+            let shown = if ok { result["results"][1].clone() } else { result };
+            print(&shown, c.pretty);
+            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        "replay" => {
+            let Some(file) = c.positional.first() else { return usage_error("`kiln replay` needs a project file") };
+            let v: Value = match std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+                Ok(v) => v,
+                Err(e) => return usage_error(&format!("cannot read project: {e}")),
+            };
+            let log = v.get("log").and_then(|l| l.as_array()).cloned().unwrap_or_default();
+            let mut s = Session::new(c.dir.clone().unwrap_or_else(|| PathBuf::from(".")));
+            match s.replay(&log) {
+                Ok(()) => {
+                    print(&json!({"ok": true, "steps": log.len(), "scene": s.scene_summary()}), c.pretty);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    print(&json!({"ok": false, "error": e.to_json()}), c.pretty);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        other => usage_error(&format!("unknown command '{other}'")),
+    }
+}

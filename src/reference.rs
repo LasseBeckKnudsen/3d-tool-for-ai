@@ -1,0 +1,466 @@
+//! Generates the HTML reference page (`kiln reference`). The operation tables come
+//! straight from the op table, so the page cannot drift from what the binary accepts.
+//! A test fails when `docs/reference.html` is stale.
+
+use crate::handlers;
+use crate::session::CREATE_PARAMS;
+use std::fmt::Write as _;
+
+/// (code, severity, what it means, suggested fix)
+pub const ISSUES: &[(&str, &str, &str, &str)] = &[
+    ("non_finite_vertices", "error", "A vertex has NaN or infinite coordinates.", "rebuild the object"),
+    ("non_manifold_edges", "error", "An edge is shared by three or more faces: internal faces or fins.", "delete_faces, or boolean union instead of overlapping parts"),
+    ("inconsistent_winding", "error", "Neighbouring faces point opposite ways.", "recalc_normals"),
+    ("inverted_normals", "error", "A whole shell is inside out.", "recalc_normals"),
+    ("duplicate_faces", "error", "Two faces use the same vertices: a doubled surface.", "cleanup"),
+    ("self_intersections", "error", "Faces pass through each other.", "separate then boolean union, or undo"),
+    ("open_boundary", "warning", "Edges with only one face: the mesh has holes and no defined volume.", "fill_holes, weld or solidify"),
+    ("duplicate_vertices", "warning", "Vertices on top of each other, so the surface is not connected there.", "weld"),
+    ("degenerate_faces", "warning", "Faces with zero area or a repeated vertex.", "cleanup"),
+    ("non_manifold_vertices", "warning", "Separate surface fans that touch only at one point.", "move apart, or overlap and boolean union"),
+    ("non_planar_faces", "info", "Quads or n-gons bent out of plane.", "triangulate"),
+    ("loose_vertices", "info", "Vertices no face uses.", "cleanup"),
+    ("multiple_shells", "info", "The object is several disconnected shells.", "separate or boolean union"),
+];
+
+const CLI: &[(&str, &str)] = &[
+    ("kiln run [FILE|-]", "Run operations from a JSON file or stdin: an array of operations, one operation, or {\"ops\": [...], \"atomic\": bool}."),
+    ("kiln do '<json>'", "Run operations given inline on the command line."),
+    ("kiln ops [NAME]", "List every operation as JSON, or describe one in full. `kiln ops selection` explains face queries."),
+    ("kiln mcp", "Serve the Model Context Protocol on stdio."),
+    ("kiln inspect FILE", "Statistics and issue report for a mesh file."),
+    ("kiln render FILE [-o OUT.png]", "Multi-view preview of a mesh file. Flags: --wireframe, --size N."),
+    ("kiln convert IN OUT", "Convert between mesh formats."),
+    ("kiln replay PROJECT", "Rebuild a project from its operation log and report the result."),
+    ("kiln reference", "Print this page as HTML."),
+];
+
+const CLI_FLAGS: &[(&str, &str)] = &[
+    ("--project P", "Load the scene from P first and save it afterwards, so separate invocations continue the same model. Works with run, do and mcp."),
+    ("--dir D", "Directory that relative import, export and render paths resolve against. Default: the current directory."),
+    ("--no-atomic", "Keep the operations that succeeded before a failure instead of rolling the batch back."),
+    ("--pretty", "Indent the JSON output."),
+];
+
+const ERRORS: &[(&str, &str)] = &[
+    ("E_UNKNOWN_OP", "No such operation. The hint names the closest match."),
+    ("E_UNKNOWN_PARAM", "A parameter the operation does not have. Misspellings are never ignored; the hint lists the valid names."),
+    ("E_MISSING_PARAM", "A required parameter is absent. The hint shows a working example."),
+    ("E_PARAM", "A parameter has the wrong type or an impossible value."),
+    ("E_NOT_FOUND", "No object with that name. The hint lists the objects that exist."),
+    ("E_EXISTS", "The name is taken. Names are never silently changed to something like Cube.001."),
+    ("E_SELECTION", "The face query is malformed."),
+    ("E_SELECTION_EMPTY", "The face query matched nothing. The hint shows how the faces are distributed by direction."),
+    ("E_NO_OP", "The operation would change nothing, which is almost always a mistake."),
+    ("E_GEOMETRY", "The geometry cannot support the operation, for example a boolean on an open mesh or a bevel wider than the faces."),
+    ("E_TOO_BIG", "The result would exceed 4 million faces."),
+    ("E_IO", "A file could not be read, written or parsed."),
+    ("E_NOTHING_TO_UNDO", "The operation log is empty."),
+];
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+const GROUPS: &[(&str, &str, &str)] = &[
+    ("create", "Create", "Make new objects. Every create operation also takes the placement parameters listed under it."),
+    ("object", "Arrange", "Move, align, copy, combine and name whole objects."),
+    ("edit", "Edit", "Change an object's geometry."),
+    ("verify", "Verify", "Look and measure. These never change the scene."),
+    ("io", "Files", "Read and write mesh files."),
+    ("session", "Session", "Undo, reset and self-documentation."),
+];
+
+pub fn html() -> String {
+    let ops = handlers::ops();
+    let tools = crate::mcp::tools();
+    let tools = tools.as_array().cloned().unwrap_or_default();
+    let img = crate::mcp::base64(include_bytes!("../docs/preview.png"));
+    let mut h = String::with_capacity(200_000);
+    h.push_str(HEAD);
+    let _ = write!(
+        h,
+        r##"<header class="top"><div class="wrap">
+<p class="eyebrow">Reference · version {ver}</p>
+<h1>Kiln</h1>
+<p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
+<ul class="facts">
+<li><b>{nops}</b> operations</li><li><b>{ntools}</b> MCP tools</li><li><b>{ncli}</b> CLI commands</li><li><b>4</b> file formats</li><li><b>13</b> issue checks</li>
+</ul>
+<nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
+</div></header>
+<main class="wrap">
+"##,
+        ver = env!("CARGO_PKG_VERSION"),
+        nops = ops.len(),
+        ntools = tools.len(),
+        ncli = CLI.len(),
+    );
+
+    // ---- loop
+    h.push_str(r##"<section id="loop"><h2>How an agent works with it</h2>
+<p>Every operation that changes the scene answers with a compact summary of the object it touched: size, bounding box, whether it is watertight, and any issue codes. The agent finds out a step went wrong on that step, without asking.</p>
+<ol class="steps">
+<li><b>Build</b><span>Send a batch of operations. A failing batch rolls back completely.</span></li>
+<li><b>Read the summary</b><span>Each change reports size, watertightness and issues.</span></li>
+<li><b>Look</b><span>Render a labelled four-view sheet with problems drawn on it.</span></li>
+<li><b>Check numbers</b><span>Inspect volume, area, topology and issue locations.</span></li>
+<li><b>Fix or undo</b><span>Each issue names the operation that fixes it.</span></li>
+<li><b>Export</b><span>Write GLB, OBJ, STL or PLY.</span></li>
+</ol>
+<div class="split">
+<figure class="shot"><img alt="Four-view preview: a mug with a handle, a displaced rock and a deliberately broken box on a table. The broken box shows a red open edge, yellow flipped-normal edges and a magenta inside face." src="data:image/png;base64,"##);
+    h.push_str(&img);
+    h.push_str(r##""><figcaption>A real <code>render</code> result. The small box was broken on purpose: its top is deleted and one side is flipped.</figcaption></figure>
+<div>
+<h3>What the preview marks</h3>
+<ul class="legend">
+<li><i style="background:var(--m-back)"></i><span><b>Magenta face</b> A back face seen from outside: flipped normals or a hole.</span></li>
+<li><i style="background:var(--m-open)"></i><span><b>Red edge</b> Open boundary. The mesh is not closed there.</span></li>
+<li><i style="background:var(--m-nonman)"></i><span><b>Orange edge</b> Non-manifold: three or more faces share it.</span></li>
+<li><i style="background:var(--m-wind)"></i><span><b>Yellow edge</b> The two faces across it point opposite ways.</span></li>
+<li><i style="background:var(--m-bad)"></i><span><b>Red face</b> Self-intersecting or inside out.</span></li>
+</ul>
+<p class="small">Views are orthographic and share one scale, so sizes compare across the sheet. Each view is labelled with the direction it looks from and which world axes run right and up. Axis lines from the origin are X red, Y green, Z blue. The footer gives the overall size.</p>
+<pre class="code"><code>[{"op":"lathe","name":"mug","segments":48,
+  "profile":[[0,0],[0.42,0],[0.45,0.05],[0.45,1],
+             [0.40,1],[0.40,0.08],[0,0.08]]},
+ {"op":"bevel","object":"mug","width":0.012,"angle":50},
+ {"op":"torus","name":"handle","radius":0.28,
+  "tube_radius":0.06,"rotate":[90,0,0],"at":[0.5,0,0.5]},
+ {"op":"boolean","object":"mug","tool":"handle","mode":"union"},
+ {"op":"render"}]</code></pre>
+</div></div>
+<h3>Conventions</h3>
+<p>Z is up, right-handed, and the front view looks along +Y. Units are unitless; treat them as metres. Angles are degrees. Objects are addressed by unique name. There is no selection, no mode and no active object: every operation names its target and its faces.</p>
+</section>
+"##);
+
+    // ---- MCP
+    h.push_str(r##"<section id="mcp"><h2>MCP tools</h2>
+<p>Start the server with <code>kiln mcp</code>. It speaks the Model Context Protocol over stdio. The tool list is short on purpose: one tool runs any operation, and the rest are shortcuts for what agents do constantly. The description of <code>kiln_run</code> carries the whole operation catalogue, so an agent can start modeling without a discovery call.</p>
+<div class="scroll"><table><thead><tr><th>Tool</th><th>What it does</th><th>Arguments</th><th>Changes the scene</th></tr></thead><tbody>
+"##);
+    for t in &tools {
+        let name = t["name"].as_str().unwrap_or("");
+        let desc = t["description"].as_str().unwrap_or("");
+        let first = desc.split("\n").next().unwrap_or("");
+        let short = if name == "kiln_run" { "Run a batch of operations in order and return a JSON result for each. Atomic by default. A render operation in the batch returns its image." } else { first.split(". ").next().unwrap_or(first) };
+        let args: Vec<String> = t["inputSchema"]["properties"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let read_only = t["annotations"]["readOnlyHint"] == serde_json::json!(true);
+        let _ = writeln!(
+            h,
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(name),
+            esc(short.trim_end_matches('.')),
+            if args.is_empty() { "none".to_string() } else { args.iter().map(|a| format!("<code>{}</code>", esc(a))).collect::<Vec<_>>().join(" ") },
+            if read_only { "No" } else { "Yes" }
+        );
+    }
+    h.push_str(r##"</tbody></table></div>
+<p class="small">Tool results are JSON text. <code>kiln_render</code>, and any <code>render</code> inside <code>kiln_run</code>, also return the PNG as an image block. With <code>--project</code> the scene is saved after every call.</p>
+<pre class="code"><code>{"mcpServers": {"kiln": {"command": "kiln", "args": ["mcp", "--project", "model.kiln", "--dir", "out"]}}}</code></pre>
+</section>
+"##);
+
+    // ---- CLI
+    h.push_str(r##"<section id="cli"><h2>Command line</h2>
+<p>The same operations, for agents that have a shell. Output is always JSON on stdout. Exit code 0 means success, 1 means an operation failed (the JSON says which and why), 2 means bad usage.</p>
+<div class="scroll"><table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
+"##);
+    for (c, d) in CLI {
+        let _ = writeln!(h, "<tr><td><code>{}</code></td><td>{}</td></tr>", esc(c), esc(d));
+    }
+    h.push_str("</tbody></table></div>\n<div class=\"scroll\"><table><thead><tr><th>Option</th><th>Meaning</th></tr></thead><tbody>\n");
+    for (c, d) in CLI_FLAGS {
+        let _ = writeln!(h, "<tr><td><code>{}</code></td><td>{}</td></tr>", esc(c), esc(d));
+    }
+    h.push_str(r##"</tbody></table></div>
+<pre class="code"><code>kiln do '[{"op":"box","name":"body","size":[2,1,1],"anchor":"bottom"},
+          {"op":"cylinder","name":"hole","radius":0.3,"height":3},
+          {"op":"boolean","object":"body","tool":"hole","mode":"difference"},
+          {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
+</section>
+"##);
+
+    // ---- operations
+    let _ = write!(
+        h,
+        r##"<section id="ops"><h2>Operations</h2>
+<p>All {} operations, generated from the table the binary validates against. An operation is a JSON object: <code>{{"op": name, ...parameters}}</code>. Open one for its parameters and a working example.</p>
+<div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
+"##,
+        ops.len()
+    );
+    for (key, title, blurb) in GROUPS {
+        let list: Vec<_> = ops.iter().filter(|d| d.group == *key).collect();
+        let _ = write!(h, "<div class=\"group\" data-group><h3>{} <span class=\"count\">{}</span></h3><p class=\"small\">{}</p>\n", title, list.len(), esc(blurb));
+        for d in list {
+            let sig: Vec<String> = d.params.iter().map(|p| if p.req { format!("<b>{}</b>", esc(p.name)) } else { esc(p.name) }).collect();
+            let _ = write!(
+                h,
+                "<details class=\"op\" data-op=\"{name} {sum_l}\"><summary><code class=\"opname\">{name}</code><span class=\"sig\">{sig}</span><span class=\"sum\">{sum}</span></summary>\n",
+                name = esc(d.name),
+                sum_l = esc(&d.summary.to_lowercase()),
+                sig = if sig.is_empty() { "no parameters".to_string() } else { sig.join(", ") },
+                sum = esc(d.summary),
+            );
+            if !d.params.is_empty() {
+                h.push_str("<div class=\"scroll\"><table class=\"params\"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>\n");
+                for p in d.params {
+                    let _ = writeln!(
+                        h,
+                        "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        esc(p.name),
+                        esc(p.ty),
+                        if p.req { "<span class=\"req\">required</span>".to_string() } else { format!("<code>{}</code>", esc(p.default)) },
+                        esc(p.doc)
+                    );
+                }
+                h.push_str("</tbody></table></div>\n");
+            }
+            if d.creates {
+                h.push_str("<p class=\"small\">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>\n");
+            }
+            let _ = writeln!(h, "<pre class=\"code\"><code>{}</code></pre></details>", esc(d.example));
+        }
+        if *key == "create" {
+            h.push_str("<details class=\"op\" data-op=\"placement name at rotate anchor color replace\"><summary><code class=\"opname\">placement</code><span class=\"sig\">shared by every create operation</span><span class=\"sum\">Name, position, rotation, anchor and colour of the new object.</span></summary>\n<div class=\"scroll\"><table class=\"params\"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>\n");
+            for p in CREATE_PARAMS {
+                let _ = writeln!(h, "<tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>", esc(p.name), esc(p.ty), esc(p.default), esc(p.doc));
+            }
+            h.push_str("</tbody></table></div></details>\n");
+        }
+        h.push_str("</div>\n");
+    }
+    h.push_str("<p id=\"opnone\" class=\"small\" hidden>No operation matches that filter.</p></section>\n");
+
+    // ---- selection
+    let _ = write!(
+        h,
+        r##"<section id="selection"><h2>Face selection</h2>
+<p>Blender keeps a selection that every tool silently reads. Kiln keeps none. An operation that works on faces takes a <code>faces</code> query and resolves it against the mesh as it is at that moment. Queries describe faces by where they are and which way they point, which survives edits; raw ids are also accepted but change after any topology edit.</p>
+<pre class="code"><code>{}</code></pre>
+<p class="small">When a query matches nothing the operation fails and the error reports how many faces point each way, so the next query can be right. The <code>faces</code> operation lists matches with id, centre, normal and area.</p>
+</section>
+"##,
+        esc(handlers::SELECTION_DOC)
+    );
+
+    // ---- verification
+    h.push_str(r##"<section id="verify"><h2>Verification</h2>
+<p>Three ways to check work, cheapest first.</p>
+<div class="cols3">
+<div><h3>Automatic summary</h3><p>Attached to every change: vertex and face counts, size, bounding box, watertight flag and the codes of any errors or warnings. Self-intersection is included for meshes up to 30,000 triangles.</p></div>
+<div><h3><code>inspect</code></h3><p>Counts by face type, bounding box, surface area, volume, centre of mass, shell count, hole count, sharp edges, Euler characteristic and genus, plus flags for watertight, manifold and consistent winding. Then every issue with a count, sample element ids, sample locations and the fix.</p></div>
+<div><h3><code>render</code></h3><p>Front, right, top and iso by default; any of six sides, custom azimuth and elevation, an eight-view turntable, optional wireframe. Software rasteriser: no GPU, same pixels on every machine.</p></div>
+</div>
+<p><code>inspect</code> gives one verdict: <b>clean</b>, <b>needs_attention</b> (warnings), <b>broken</b> (errors) or <b>empty</b>. On a whole scene it also names objects that float apart from everything else. <code>measure</code> reports the gap, overlap and offset between two objects, and <code>faces</code> lists faces by query.</p>
+<div class="scroll"><table><thead><tr><th>Issue code</th><th>Severity</th><th>Meaning</th><th>Suggested fix</th></tr></thead><tbody>
+"##);
+    for (code, sev, what, fix) in ISSUES {
+        let _ = writeln!(h, "<tr><td><code>{}</code></td><td><span class=\"sev {}\">{}</span></td><td>{}</td><td>{}</td></tr>", code, sev, sev, esc(what), esc(fix));
+    }
+    h.push_str("</tbody></table></div>\n<h3>Errors</h3><p>A failed operation returns a code, a message and usually a hint that says what to do next.</p>\n<div class=\"scroll\"><table><thead><tr><th>Error code</th><th>Meaning</th></tr></thead><tbody>\n");
+    for (c, d) in ERRORS {
+        let _ = writeln!(h, "<tr><td><code>{}</code></td><td>{}</td></tr>", c, esc(d));
+    }
+    h.push_str(r##"</tbody></table></div>
+<pre class="code"><code>{"ok": false, "failed_index": 0, "failed_op": "box",
+ "error": {"code": "E_UNKNOWN_PARAM", "message": "box: unknown parameter 'sise'",
+           "hint": "did you mean 'size'? Valid parameters: size, segments, name, at, rotate, anchor, color, replace"},
+ "note": "nothing was changed"}</code></pre>
+</section>
+"##);
+
+    // ---- files
+    h.push_str(r##"<section id="files"><h2>Files</h2>
+<div class="scroll"><table><thead><tr><th>Format</th><th>Import</th><th>Export</th><th>Up axis</th><th>Notes</th></tr></thead><tbody>
+<tr><td>GLB (binary glTF 2.0)</td><td>Yes</td><td>Yes</td><td>Y</td><td>Export writes one mesh, node and coloured material per object, with flat normals. Import reads triangle primitives, applies node transforms and merges split vertices.</td></tr>
+<tr><td>OBJ</td><td>Yes</td><td>Yes</td><td>Y</td><td>Keeps quads and n-gons. One <code>o</code> group per object. Negative indices are understood.</td></tr>
+<tr><td>STL</td><td>Yes</td><td>Yes (binary)</td><td>Z</td><td>Binary files are recognised by size, not by the word "solid". Loose triangles are welded back into a connected mesh on import.</td></tr>
+<tr><td>PLY</td><td>Yes (ASCII and binary little-endian)</td><td>Yes (ASCII)</td><td>Z</td><td>Keeps polygons. Export writes object colour per vertex.</td></tr>
+</tbody></table></div>
+<p>Kiln converts between its Z-up space and Y-up files automatically; <code>up_axis</code> overrides the default. <code>export</code> still writes a file with problems but lists them as warnings, including open meshes when the target is STL.</p>
+<p><b>Projects.</b> <code>--project model.kiln</code> stores the scene and the log of operations that built it as JSON. The log is a readable recipe: <code>kiln replay</code> rebuilds the model from it, and undo works across separate command-line invocations.</p>
+</section>
+"##);
+
+    // ---- architecture
+    h.push_str(r##"<section id="arch"><h2>Architecture</h2>
+<p>One Rust crate, one binary, no GPU, no windowing and no system libraries. It builds the same on Linux, macOS and Windows with <code>cargo build --release</code>.</p>
+<pre class="mermaid">
+flowchart TD
+  A[AI agent] -->|JSON-RPC over stdio| M[mcp: 6 tools]
+  A -->|shell| C[cli: run, do, inspect, render...]
+  M --> S
+  C --> S
+  S[session: dispatcher, strict validation, batches, op log, undo] --> H[handlers: the operation table]
+  H --> P[primitives]
+  H --> O[ops: extrude, bevel, subdivide, decimate...]
+  H --> B[boolean: manifold-rust kernel]
+  H --> Q[select: face queries]
+  P --> D[(mesh: positions, face offsets, corner indices)]
+  O --> D
+  B --> D
+  D --> N[analysis: stats and issues]
+  D --> R[render: software rasteriser to PNG]
+  D --> I[io: GLB, OBJ, STL, PLY]
+  N --> R
+</pre>
+<div class="scroll"><table><thead><tr><th>Module</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>mesh</code></td><td>The one mesh representation: flat arrays of f64 positions, face offsets and corner vertex indices. Triangles, quads and n-gons. Edge tables and adjacency are built on demand by the operator that needs them.</td></tr>
+<tr><td><code>primitives</code></td><td>Box, plane, spheres, cylinder, cone, torus, capsule, prism from a 2D outline, lathe from a profile, tube along a path.</td></tr>
+<tr><td><code>ops</code></td><td>Mesh operators as pure functions over a mesh and a face mask.</td></tr>
+<tr><td><code>boolean</code></td><td>Union, difference, intersection, plane trim and convex hull through <code>manifold-rust</code>, a pure-Rust port of the Manifold kernel. Clean solids take the exact path; messy input falls back to its robust engine.</td></tr>
+<tr><td><code>select</code></td><td>Resolves a face query to a mask. Stateless.</td></tr>
+<tr><td><code>analysis</code></td><td>Statistics and the 13 issue checks, with element ids, locations and fixes.</td></tr>
+<tr><td><code>render</code></td><td>Orthographic z-buffer rasteriser with 2x supersampling, crease and silhouette lines, wireframe, issue overlay and a built-in bitmap font for labels.</td></tr>
+<tr><td><code>io</code></td><td>Readers and writers for GLB, OBJ, STL and PLY.</td></tr>
+<tr><td><code>session</code></td><td>Scene of named objects, the dispatcher, strict parameter validation, atomic batches, the operation log, undo and project files.</td></tr>
+<tr><td><code>handlers</code></td><td>The operation table: name, parameters, documentation, example and implementation for each operation. Validation, <code>kiln ops</code>, the MCP tool description and this page all read it.</td></tr>
+<tr><td><code>mcp</code>, <code>main</code></td><td>The two front ends. Both are thin: they parse input, call the session and print JSON.</td></tr>
+</tbody></table></div>
+<h3>What changed from Blender, and why</h3>
+<p>Blender's source was studied for ideas only; no code was copied. Its internal mesh operators already take explicit inputs and return named outputs. The parts that trip agents up live in the layer built for people on top of that.</p>
+<div class="scroll"><table><thead><tr><th>In Blender</th><th>In Kiln</th></tr></thead><tbody>
+<tr><td>Tools act on the current selection, active object and mode.</td><td>No ambient state. Every operation names its object and its faces.</td></tr>
+<tr><td>Objects carry a transform that must be applied before many tools behave.</td><td>Transforms are applied to the vertices immediately. There is nothing to forget.</td></tr>
+<tr><td>A name clash silently becomes <code>Cube.001</code>.</td><td>A name clash is an error unless <code>replace</code> is set.</td></tr>
+<tr><td>Operators return a status only. Stats are counts; there is no built-in area, volume or manifold report.</td><td>Every change returns a health summary, and <code>inspect</code> reports the rest.</td></tr>
+<tr><td>Unknown keyword arguments and no-op defaults such as an inset of 0 pass quietly.</td><td>Unknown parameters, empty selections and no-ops are errors with a hint.</td></tr>
+<tr><td>One idea has several names: the weld distance is threshold, dist, merge_dist or merge_threshold.</td><td>One name per idea: distance, angle, segments, count, axis, seed.</td></tr>
+<tr><td>Verification is a viewport screenshot.</td><td>Deterministic labelled views with defects drawn on, plus numbers.</td></tr>
+<tr><td>The usual MCP bridge is one tool that runs arbitrary Python.</td><td>A typed, documented, validated operation set.</td></tr>
+</tbody></table></div>
+</section>
+"##);
+
+    // ---- limits
+    h.push_str(r##"<section id="limits"><h2>Limits today</h2>
+<ul class="plain">
+<li><b>Geometry only.</b> One colour per object. No UVs, textures, materials beyond colour, armatures or animation.</li>
+<li><b>Bevel</b> works on closed meshes and fails cleanly, rather than producing bad geometry, when the width is larger than the faces around an edge. Bevel parts before a boolean, not after.</li>
+<li><b>Inset</b> treats each face on its own; there is no region inset.</li>
+<li><b>Booleans</b> need closed solids. Flat regions of the result that contain a hole stay triangulated.</li>
+<li><b>Not yet built:</b> loop cut, bridge, edge and vertex selection, voxel remesh, wall-thickness and overhang analysis for 3D printing, perspective views, smooth shading in previews.</li>
+<li><b>Self-intersection</b> detection finds faces that cross. Faces that overlap exactly in the same plane are not reported.</li>
+</ul>
+</section>
+</main>
+<footer class="wrap small"><p>Generated by <code>kiln reference</code> from the operation table of the build it documents.</p></footer>
+<script>
+(function () {
+  var input = document.getElementById('opfilter'), count = document.getElementById('opcount'), none = document.getElementById('opnone');
+  var ops = Array.prototype.slice.call(document.querySelectorAll('details.op'));
+  function apply() {
+    var q = input.value.trim().toLowerCase(), shown = 0;
+    ops.forEach(function (d) { var ok = !q || d.getAttribute('data-op').indexOf(q) !== -1; d.hidden = !ok; if (ok) shown++; });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-group]'), function (g) { g.hidden = !g.querySelector('details.op:not([hidden])'); });
+    count.textContent = q ? shown + ' shown' : '';
+    none.hidden = shown !== 0;
+  }
+  input.addEventListener('input', apply);
+})();
+</script>
+"##);
+    h
+}
+
+const HEAD: &str = r##"<title>Kiln Reference</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a drafting sheet. One reading column, tables and code allowed to run wide, a cool paper ground and one cobalt ink. */
+:root {
+  --paper: #f3f5f8; --sheet: #ffffff; --ink: #18202b; --muted: #556171; --line: #d5dbe4; --tint: #e8edf4;
+  --accent: #1f4fbf; --accent-soft: #dfe7fb; --code-bg: #101722; --code-fg: #dbe4f2;
+  --err: #b3261e; --warn: #8a5a00; --info: #3d5a80;
+  --m-back: #f240bf; --m-open: #ff1a1a; --m-nonman: #ff8c00; --m-wind: #e6c800; --m-bad: #f2594d;
+  --display: "IBM Plex Sans Condensed", "IBM Plex Sans", "Segoe UI", Arial, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0f141b; --sheet: #161d27; --ink: #e4eaf3; --muted: #9aa7b8; --line: #2b3646; --tint: #1c2531;
+  --accent: #8fb0ff; --accent-soft: #1d2b4d; --code-bg: #0a0f16; --code-fg: #d3dded;
+  --err: #ff8a80; --warn: #f0c060; --info: #9db8dc; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #0f141b; --sheet: #161d27; --ink: #e4eaf3; --muted: #9aa7b8; --line: #2b3646; --tint: #1c2531;
+  --accent: #8fb0ff; --accent-soft: #1d2b4d; --code-bg: #0a0f16; --code-fg: #d3dded;
+  --err: #ff8a80; --warn: #f0c060; --info: #9db8dc; color-scheme: dark }
+body { background: var(--paper); color: var(--ink); font: 16px/1.6 var(--body); }
+.wrap { max-width: 1040px; margin-inline: auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.top { background: var(--sheet); border-bottom: 1px solid var(--line); padding-block: 2.5rem 1.25rem; }
+.eyebrow { margin: 0; font: 500 0.75rem/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+h1 { font: 600 3.25rem/1 var(--display); margin: 0.5rem 0 0.75rem; letter-spacing: -0.01em; }
+h2 { font: 600 1.75rem/1.2 var(--display); margin: 0 0 0.75rem; text-wrap: balance; }
+h3 { font: 600 1.05rem/1.3 var(--body); margin: 1.5rem 0 0.4rem; }
+p { margin: 0 0 0.9rem; max-width: 68ch; }
+.lede { font-size: 1.15rem; color: var(--ink); max-width: 62ch; }
+.small { font-size: 0.875rem; color: var(--muted); }
+a { color: var(--accent); }
+a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code { font: 0.875em var(--mono); background: var(--tint); padding: 0.1em 0.3em; border-radius: 3px; }
+.facts { list-style: none; display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; padding: 0; margin: 1rem 0 1.25rem; color: var(--muted); font-size: 0.95rem; }
+.facts b { font: 600 1.35rem var(--display); color: var(--ink); font-variant-numeric: tabular-nums; margin-right: 0.3rem; }
+.toc { display: flex; flex-wrap: wrap; gap: 0.25rem 1.1rem; font-size: 0.925rem; }
+.toc a { text-decoration: none; padding-block: 0.2rem; border-bottom: 1px solid transparent; }
+.toc a:hover { border-bottom-color: var(--accent); }
+main { display: flex; flex-direction: column; gap: 3.25rem; padding-block: 2.5rem 3rem; }
+section { min-width: 0; scroll-margin-top: 1rem; }
+.steps { list-style: none; counter-reset: s; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0; padding: 0; margin: 1.25rem 0 1.75rem; border: 1px solid var(--line); background: var(--sheet); }
+.steps li { counter-increment: s; padding: 0.9rem 1rem 1rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.steps li::before { content: counter(s); font: 500 0.75rem var(--mono); color: var(--accent); }
+.steps span { font-size: 0.875rem; color: var(--muted); }
+.split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 1.75rem; align-items: start; }
+.split > div { min-width: 0; }
+.split h3 { margin-top: 0; }
+.shot { margin: 0; }
+.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+.shot figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; }
+.legend { list-style: none; padding: 0; margin: 0 0 1rem; display: flex; flex-direction: column; gap: 0.45rem; font-size: 0.925rem; }
+.legend li { display: flex; gap: 0.6rem; align-items: baseline; }
+.legend i { flex: none; width: 0.85rem; height: 0.85rem; transform: translateY(0.1rem); border: 1px solid var(--line); }
+.cols3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 1.75rem; margin-bottom: 0.5rem; }
+.cols3 > div { min-width: 0; border-top: 2px solid var(--ink); }
+.cols3 h3 { margin-top: 0.7rem; }
+.cols3 p { font-size: 0.925rem; }
+.scroll { overflow-x: auto; margin: 0.75rem 0 1.1rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; background: var(--sheet); }
+th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem; border: 1px solid var(--line); }
+th { font: 500 0.72rem var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--tint); white-space: nowrap; }
+td:first-child { white-space: nowrap; }
+table.params td:nth-child(4) { min-width: 16rem; }
+.code { background: var(--code-bg); color: var(--code-fg); padding: 0.9rem 1rem; overflow-x: auto; margin: 0.6rem 0 1rem; font: 0.82rem/1.55 var(--mono); }
+.code code { background: none; padding: 0; font: inherit; color: inherit; white-space: pre; }
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 1rem 0 0.5rem; }
+.filter label { font: 500 0.75rem var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.filter input { font: 0.95rem var(--body); padding: 0.45rem 0.65rem; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); min-width: 0; width: min(22rem, 100%); border-radius: 2px; }
+.group h3 { font: 600 1.25rem var(--display); margin: 1.75rem 0 0.2rem; }
+.count { font: 500 0.75rem var(--mono); color: var(--muted); margin-left: 0.35rem; }
+.op { border: 1px solid var(--line); background: var(--sheet); margin-top: -1px; }
+.op summary { cursor: pointer; padding: 0.55rem 0.8rem; display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 0.1rem 0.9rem; align-items: baseline; list-style-position: outside; }
+.op summary:hover { background: var(--tint); }
+.opname { background: none; padding: 0; font-weight: 500; color: var(--accent); font-size: 0.95rem; }
+.sig { font: 0.8rem var(--mono); color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.sig b { color: var(--ink); font-weight: 500; }
+.sum { grid-column: 2; font-size: 0.9rem; min-width: 0; }
+.op[open] summary { border-bottom: 1px solid var(--line); background: var(--tint); }
+.op > .scroll, .op > .code, .op > p { margin-inline: 0.8rem; }
+.op > .scroll { margin-top: 0.8rem; }
+.req { font: 500 0.72rem var(--mono); color: var(--accent); }
+.sev { font: 500 0.72rem var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }
+.sev.error { color: var(--err); } .sev.warning { color: var(--warn); } .sev.info { color: var(--info); }
+.plain { padding-left: 1.1rem; margin: 0; display: flex; flex-direction: column; gap: 0.5rem; max-width: 72ch; }
+.mermaid { background: var(--sheet); border: 1px solid var(--line); padding: 1rem; overflow-x: auto; margin: 0.75rem 0 1.25rem; }
+footer { padding-block: 0 2.5rem; }
+@media (max-width: 760px) {
+  h1 { font-size: 2.5rem; }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .op summary { grid-template-columns: minmax(0, 1fr); }
+  .sum { grid-column: 1; }
+  td:first-child { white-space: normal; }
+}
+</style>
+"##;
