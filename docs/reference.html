@@ -99,7 +99,7 @@ footer { padding-block: 0 2.5rem; }
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>98</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
+<li><b>99</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -211,9 +211,9 @@ footer { padding-block: 0 2.5rem; }
           {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
 </section>
 <section id="ops"><h2>Operations</h2>
-<p>All 98 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
+<p>All 99 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
 <div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
-<div class="group" data-group><h3>Create <span class="count">25</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
+<div class="group" data-group><h3>Create <span class="count">26</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
 <details class="op" data-op="box box centred on the origin."><summary><code class="opname">box</code><span class="sig">size, segments</span><span class="sum">Box centred on the origin.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Edge length, or [x, y, z] sizes.</td></tr>
@@ -469,11 +469,35 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;facade&quot;,&quot;name&quot;:&quot;front&quot;,&quot;width&quot;:4,&quot;height&quot;:2.6,&quot;bays&quot;:3,&quot;door&quot;:1,&quot;arch&quot;:1,&quot;shutters&quot;:true}</code></pre></details>
+<details class="op" data-op="plant a leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. about 20 triangles a leaf (40 with thickness) and 150 for the pot."><summary><code class="opname">plant</code><span class="sig">leaves, height, leaf_shape, leaf_length, leaf_width, leaf_thickness, fold, droop, leaf_pitch, spread, stem_radius, leaf_segments, pot, pot_height, pot_radius, pot_segments, stem_color, pot_color, seed</span><span class="sum">A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>leaves</code></td><td>integer</td><td><code>8</code></td><td>Number of leaves, each on its own stem.</td></tr>
+<tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Overall height including the pot.</td></tr>
+<tr><td><code>leaf_shape</code></td><td>string</td><td><code>oval</code></td><td>oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow).</td></tr>
+<tr><td><code>leaf_length</code></td><td>number</td><td><code>0.42 x height</code></td><td>Length of a blade.</td></tr>
+<tr><td><code>leaf_width</code></td><td>number</td><td><code>0.7 x length</code></td><td>Widest width of a blade.</td></tr>
+<tr><td><code>leaf_thickness</code></td><td>number</td><td><code>0</code></td><td>0 gives thin two-sided blades; a value (about 0.05 x length) gives thick, puffy, closed leaves as in clay or toy styles and succulents.</td></tr>
+<tr><td><code>fold</code></td><td>number</td><td><code>0.15</code></td><td>How much the blade folds up along its midrib, -1 to 1. 0 is flat.</td></tr>
+<tr><td><code>droop</code></td><td>number</td><td><code>0.25</code></td><td>How much the blade hangs toward its tip.</td></tr>
+<tr><td><code>leaf_pitch</code></td><td>number</td><td><code>-30</code></td><td>Degrees the blades of the outer leaves point above level; negative hangs them tip-down so their faces show from the side, as most houseplants hold them. Inner leaves stand 25 degrees higher.</td></tr>
+<tr><td><code>spread</code></td><td>number</td><td><code>60</code></td><td>Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat.</td></tr>
+<tr><td><code>stem_radius</code></td><td>number</td><td><code>0.012 x height</code></td><td>Thickness of the stems.</td></tr>
+<tr><td><code>leaf_segments</code></td><td>integer</td><td><code>5</code></td><td>Divisions along a blade; 3 for low-poly.</td></tr>
+<tr><td><code>pot</code></td><td>boolean</td><td><code>true</code></td><td>Add a pot with a rim and soil (objects NAME_pot, NAME_soil).</td></tr>
+<tr><td><code>pot_height</code></td><td>number</td><td><code>0.32 x height</code></td><td>Height of the pot.</td></tr>
+<tr><td><code>pot_radius</code></td><td>number</td><td><code>0.2 x height</code></td><td>Radius of the pot at its rim.</td></tr>
+<tr><td><code>pot_segments</code></td><td>integer</td><td><code>14</code></td><td>Sides of the pot.</td></tr>
+<tr><td><code>stem_color</code></td><td>color</td><td><code>darker leaf colour</code></td><td>Colour of the stems (NAME_stems).</td></tr>
+<tr><td><code>pot_color</code></td><td>color</td><td><code>terracotta</code></td><td>Colour of the pot.</td></tr>
+<tr><td><code>seed</code></td><td>integer</td><td><code>1</code></td><td>Same seed, same plant.</td></tr>
+</tbody></table></div>
+<p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
+<pre class="code"><code>{&quot;op&quot;:&quot;plant&quot;,&quot;name&quot;:&quot;plant&quot;,&quot;leaves&quot;:8,&quot;height&quot;:1.2,&quot;leaf_shape&quot;:&quot;round&quot;,&quot;leaf_thickness&quot;:0.03,&quot;spread&quot;:65}</code></pre></details>
 <details class="op" data-op="rock a boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles."><summary><code class="opname">rock</code><span class="sig">size, seed, cuts, outline, depth, cracks, points, roughness, sink, moss, moss_color</span><span class="sum">A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>[1.2,1,0.8]</code></td><td>Overall size before cutting.</td></tr>
 <tr><td><code>seed</code></td><td>integer</td><td><code>1</code></td><td>Another seed gives another stone.</td></tr>
-<tr><td><code>cuts</code></td><td>integer</td><td><code>7</code></td><td>Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull.</td></tr>
+<tr><td><code>cuts</code></td><td>integer</td><td><code>7</code></td><td>Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays.</td></tr>
 <tr><td><code>outline</code></td><td>[x,z][]</td><td><code>none</code></td><td>The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for.</td></tr>
 <tr><td><code>depth</code></td><td>number</td><td><code>0.9 of the smaller outline side</code></td><td>With `outline`: front-to-back size.</td></tr>
 <tr><td><code>cracks</code></td><td>integer</td><td><code>0</code></td><td>Shallow V-shaped creases cut across faces. 1 to 3 on a large boulder; they cost about 10 triangles each.</td></tr>

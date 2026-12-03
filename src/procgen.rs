@@ -1133,6 +1133,132 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     }))
 }
 
+// ------------------------------------------------------------------ plant
+
+/// A leafy plant: stems that arch out from one spot, one shaped leaf blade on each, optionally in a pot.
+pub fn op_plant(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let name = a.str("name")?.unwrap_or("plant").to_string();
+    let n = a.int_or("leaves", 8)?.clamp(1, 200) as usize;
+    let h = a.pos("height", 1.0)?;
+    let len = a.pos("leaf_length", h * 0.42)?;
+    let wid = a.pos("leaf_width", len * 0.7)?;
+    let shape = a.str("leaf_shape")?.unwrap_or("oval").to_string();
+    if !["oval", "round", "pointed", "heart", "blade"].contains(&shape.as_str()) {
+        return Err(err("E_PARAM", format!("plant: 'leaf_shape' is oval, round, pointed, heart or blade, got \"{shape}\"")));
+    }
+    let thick = a.num_or("leaf_thickness", 0.0)?.max(0.0);
+    let fold = a.num_or("fold", 0.15)?.clamp(-1.0, 1.0);
+    let droop = a.num_or("droop", 0.25)?.clamp(-1.0, 2.0);
+    let spread = a.num_or("spread", 60.0)?.clamp(0.0, 110.0);
+    let stem_r = a.pos("stem_radius", h * 0.012)?;
+    let leaf_pitch = a.num_or("leaf_pitch", -30.0)?.clamp(-90.0, 90.0);
+    let segs = a.int_or("leaf_segments", 5)?.clamp(2, 16) as usize;
+    let pot = a.bool_or("pot", true)?;
+    let pot_h = if pot { a.pos("pot_height", h * 0.32)? } else { 0.0 };
+    let pot_r = a.pos("pot_radius", h * 0.2)?;
+    let mut rng = Rng(a.int_or("seed", 1)? as u64 * 0x9E37_79B9 + 5);
+    guard("plant", n * (segs * 8 + 40) + 200)?;
+    // Half-width of the blade along its length, 0 at the stem and at the tip.
+    let half = |t: f64| -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        match shape.as_str() {
+            "round" => (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt(),
+            "pointed" => (std::f64::consts::PI * t.powf(0.62)).sin().max(0.0),
+            "heart" => (std::f64::consts::PI * t.powf(0.45)).sin().max(0.0) * (1.0 - 0.12 * t),
+            "blade" => (std::f64::consts::PI * t.powf(0.8)).sin().max(0.0).powf(0.5) * (1.0 - 0.6 * t),
+            _ => (std::f64::consts::PI * t).sin().max(0.0).powf(0.75),
+        }
+    };
+    let soil_z = pot_h * 0.9;
+    let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
+    let top = (h - soil_z).max(len * 0.5);
+    for i in 0..n {
+        let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
+        let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
+        // Inner leaves stand up, outer leaves lean out.
+        let tilt = (spread * (0.25 + 0.75 * f) * rng.range(0.85, 1.1)).to_radians();
+        let out = V3::new(az.cos(), az.sin(), 0.0);
+        let dir = out * tilt.sin() + V3::Z * tilt.cos();
+        let stem_len = (top - len * tilt.cos() * 0.6).max(top * 0.3) * (0.75 + 0.25 * (1.0 - f)) * rng.range(0.9, 1.05);
+        let base = V3::new(out.x, out.y, 0.0) * pot_r.min(h * 0.2) * 0.25 * f + V3::Z * soil_z;
+        // The stem leaves the soil upright and arches over into the leaf's direction.
+        let tip = base + (V3::Z * 0.45 + dir * 0.55).normalize() * stem_len;
+        let path = [base, base + V3::Z * stem_len * 0.4 + out * stem_len * 0.05, (base + tip) * 0.5 + V3::Z * stem_len * 0.12, tip];
+        stems.append(&prim::tube(&path, &[stem_r * 1.2, stem_r, stem_r, stem_r * 0.8], 4, false, true));
+        // Blade: a spine with a rim on each side; folded along the spine, drooping toward the tip.
+        let pitch = (leaf_pitch + rng.range(-8.0, 8.0) + 25.0 * (1.0 - f)).to_radians();
+        let d = (out * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        let side = d.cross(V3::Z).normalize_or_zero();
+        let up = side.cross(d);
+        let b = leaf.positions.len() as u32;
+        let spine = |t: f64| tip + d * len * t - V3::Z * droop * len * t * t * 0.5;
+        for k in 0..=segs {
+            let t = k as f64 / segs as f64;
+            let w = half(t) * wid * 0.5;
+            let p = spine(t);
+            leaf.add_vert(p + up * thick * (std::f64::consts::PI * t).sin());
+            leaf.add_vert(p - side * w + up * fold * w);
+            leaf.add_vert(p + side * w + up * fold * w);
+            if thick > 0.0 {
+                leaf.add_vert(p - up * thick * 0.35 * (std::f64::consts::PI * t).sin());
+            }
+        }
+        let per = if thick > 0.0 { 4 } else { 3 };
+        for k in 0..segs as u32 {
+            let (r0, r1) = (b + k * per, b + (k + 1) * per);
+            let quad = |m: &mut Mesh, q: [u32; 4]| {
+                // Rims meet in one point at the stem and at the tip: drop the doubled corner.
+                let mut v: Vec<u32> = Vec::new();
+                for x in q {
+                    let px = m.positions[x as usize];
+                    if !v.iter().any(|y| (m.positions[*y as usize] - px).length() < 1e-9) {
+                        v.push(x);
+                    }
+                }
+                if v.len() >= 3 {
+                    m.push_face(&v);
+                }
+            };
+            quad(&mut leaf, [r0, r0 + 2, r1 + 2, r1]);
+            quad(&mut leaf, [r0, r1, r1 + 1, r0 + 1]);
+            if thick > 0.0 {
+                quad(&mut leaf, [r0 + 3, r1 + 3, r1 + 2, r0 + 2]);
+                quad(&mut leaf, [r0 + 3, r0 + 1, r1 + 1, r1 + 3]);
+            }
+        }
+    }
+    if thick > 0.0 {
+        crate::ops::weld(&mut leaf, wid * 1e-6);
+    }
+    let leaf_color = a.color("color")?.unwrap_or([0.3, 0.58, 0.28]);
+    let made = add_part(s, a, &name, leaf, leaf_color, Some(60.0))?;
+    if thick == 0.0 {
+        if let Some(i) = s.scene.index(&made) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
+    }
+    let mut parts = vec![made.clone()];
+    parts.push(add_part(s, a, &format!("{name}_stems"), stems, a.color("stem_color")?.unwrap_or([leaf_color[0] * 0.8, leaf_color[1] * 0.85, leaf_color[2] * 0.7]), Some(60.0))?);
+    if pot {
+        let (rb, rt) = (pot_r * 0.72, pot_r);
+        let prof = [(0.0, 0.0), (rb, 0.0), (rt * 0.94, pot_h * 0.8), (rt * 1.08, pot_h * 0.8), (rt * 1.08, pot_h), (rt * 0.92, pot_h), (rt * 0.88, soil_z), (0.0, soil_z)];
+        let pm = prim::lathe(&prof, a.int_or("pot_segments", 14)?.clamp(5, 48), 360.0, false, false);
+        parts.push(add_part(s, a, &format!("{name}_pot"), pm, a.color("pot_color")?.unwrap_or([0.72, 0.38, 0.24]), Some(40.0))?);
+        let mut soil = prim::frustum(rt * 0.89, rt * 0.89, pot_h * 0.02, 14, true);
+        for p in &mut soil.positions {
+            p.z += soil_z + pot_h * 0.012;
+        }
+        parts.push(add_part(s, a, &format!("{name}_soil"), soil, [0.25, 0.17, 0.12], None)?);
+    }
+    let tris: usize = parts.iter().filter_map(|p| s.mesh(p).ok()).map(|m| m.num_triangles()).sum();
+    done(s, a, &made, json!({
+        "parts": parts, "triangles_all_parts": tris,
+        "layout": "the pot stands on z = 0 at the origin; stems rise from the soil and arch outward all round, inner leaves upright, outer leaves leaning out by `spread` degrees",
+        "next": "compare with the picture from the front and from above. `leaf_shape`, `leaf_length`, `leaf_width` and `leaf_thickness` set the blade; `spread` and `droop` how far the leaves splay and hang; `leaves` and `seed` the arrangement. Move or turn single leaves afterwards only if the picture needs a particular one: {\"op\":\"separate\"} splits them apart",
+    }))
+}
+
 // ------------------------------------------------------------------ voxels
 
 /// A shape laid out as coarse blocks in text, then rounded into a smooth surface.
@@ -1397,9 +1523,13 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     for _ in 0..cuts {
         let mut n = rng.unit();
         n.z = n.z.abs() * 0.8 + 0.05;
+        if outline.is_some() {
+            // Keep the drawn silhouette: chisel only the faces that look toward the front and the back.
+            n = V3::new(n.x * 0.3, if n.y < 0.0 { -1.0 } else { 1.0 }, n.z * 0.3);
+        }
         let n = n.normalize();
         let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
-        let depth = reach * rng.range(0.72, 0.93);
+        let depth = reach * if outline.is_some() { rng.range(0.6, 0.85) } else { rng.range(0.72, 0.93) };
         if let Ok(t) = crate::boolean::trim(&m, n * depth, -n) {
             if t.num_faces() >= 4 {
                 m = t;

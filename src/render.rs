@@ -392,7 +392,7 @@ impl Target {
                 if fr.opacity < 1.0 && !fr.cut && fr.mode == Mode::Shaded {
                     // See-through surfaces tint what is behind them and leave depth alone.
                     let nn = if fr.back { [-n[0][0], -n[0][1], -n[0][2]] } else { n[0] };
-                    let light = (0.34 + 0.58 * dot3(nn, fr.key).max(0.0) + 0.16 * dot3(nn, fr.fill).max(0.0)).min(1.25);
+                    let light = (0.44 + 0.54 * dot3(nn, fr.key).max(0.0) + 0.16 * dot3(nn, fr.fill).max(0.0)).min(1.25);
                     let (a, c) = (fr.opacity, &mut self.color[i]);
                     for k in 0..3 {
                         c[k] = c[k] * (1.0 - a) + (base[k] * light + fr.glow[k]).min(1.0) * a;
@@ -419,7 +419,7 @@ impl Target {
                     self.normal[i] = [9.0, 9.0, 9.0];
                     continue;
                 }
-                let light = (0.34 + 0.58 * dot3(nn, fr.key).max(0.0) + 0.16 * dot3(nn, fr.fill).max(0.0) + 0.06 * dot3(nn, fr.eye).max(0.0)).min(1.25);
+                let light = (0.44 + 0.54 * dot3(nn, fr.key).max(0.0) + 0.16 * dot3(nn, fr.fill).max(0.0) + 0.06 * dot3(nn, fr.eye).max(0.0)).min(1.25);
                 self.color[i] = match fr.mode {
                     Mode::Silhouette => [0.0, 0.0, 0.0],
                     Mode::Normals => [nn[0] * 0.5 + 0.5, nn[1] * 0.5 + 0.5, nn[2] * 0.5 + 0.5],

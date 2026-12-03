@@ -609,6 +609,9 @@ fn op_color(s: &mut Session, a: &Args) -> R {
         let j = s.scene.index(&new).unwrap();
         s.scene.objects[j].1.shade = shade;
         s.scene.objects[j].1.mat = mat;
+        // Both pieces are open sheets now: draw them from both sides, and `review` treats that as intended.
+        s.scene.objects[j].1.mat.double_sided = true;
+        s.scene.objects[i].1.mat.double_sided = true;
         return Ok(json!({"op": "color", "object": name, "color": c, "faces_moved": n, "new_object": new, "note": format!("colour is per object, so those faces are now the object '{new}' in the same place; '{name}' keeps the rest. Both are open where they were cut apart, which is fine for a game asset: do it after booleans, bevels and other edits that need a closed solid")}));
     }
     let i = s.scene.index(name).ok_or_else(|| s.not_found(name))?;
@@ -1785,10 +1788,31 @@ pub static OPS: &[OpDef] = &[
         opt("door_color", "color", "wood", "Door leaf."),
         opt("shutter_color", "color", "green", "Shutters."),
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
+    op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
+        opt("leaves", "integer", "8", "Number of leaves, each on its own stem."),
+        opt("height", "number", "1", "Overall height including the pot."),
+        opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
+        opt("leaf_length", "number", "0.42 x height", "Length of a blade."),
+        opt("leaf_width", "number", "0.7 x length", "Widest width of a blade."),
+        opt("leaf_thickness", "number", "0", "0 gives thin two-sided blades; a value (about 0.05 x length) gives thick, puffy, closed leaves as in clay or toy styles and succulents."),
+        opt("fold", "number", "0.15", "How much the blade folds up along its midrib, -1 to 1. 0 is flat."),
+        opt("droop", "number", "0.25", "How much the blade hangs toward its tip."),
+        opt("leaf_pitch", "number", "-30", "Degrees the blades of the outer leaves point above level; negative hangs them tip-down so their faces show from the side, as most houseplants hold them. Inner leaves stand 25 degrees higher."),
+        opt("spread", "number", "60", "Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat."),
+        opt("stem_radius", "number", "0.012 x height", "Thickness of the stems."),
+        opt("leaf_segments", "integer", "5", "Divisions along a blade; 3 for low-poly."),
+        opt("pot", "boolean", "true", "Add a pot with a rim and soil (objects NAME_pot, NAME_soil)."),
+        opt("pot_height", "number", "0.32 x height", "Height of the pot."),
+        opt("pot_radius", "number", "0.2 x height", "Radius of the pot at its rim."),
+        opt("pot_segments", "integer", "14", "Sides of the pot."),
+        opt("stem_color", "color", "darker leaf colour", "Colour of the stems (NAME_stems)."),
+        opt("pot_color", "color", "terracotta", "Colour of the pot."),
+        opt("seed", "integer", "1", "Same seed, same plant."),
+    ], r#"{"op":"plant","name":"plant","leaves":8,"height":1.2,"leaf_shape":"round","leaf_thickness":0.03,"spread":65}"#),
     op!("rock", "create", crate::procgen::op_rock, creates, "A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.", [
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
-        opt("cuts", "integer", "7", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull."),
+        opt("cuts", "integer", "7", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("cracks", "integer", "0", "Shallow V-shaped creases cut across faces. 1 to 3 on a large boulder; they cost about 10 triangles each."),
