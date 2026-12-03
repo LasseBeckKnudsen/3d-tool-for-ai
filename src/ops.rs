@@ -395,8 +395,7 @@ pub fn recalc_normals(m: &mut Mesh) -> usize {
     for f in 0..nf {
         let do_flip = flip[f] ^ (flux[comp[f] as usize] < 0.0);
         if do_flip {
-            let (s, e) = (m.face_start[f] as usize, m.face_start[f + 1] as usize);
-            m.corners[s..e].reverse();
+            m.flip_face(f);
             count += 1;
         }
     }
@@ -406,8 +405,7 @@ pub fn recalc_normals(m: &mut Mesh) -> usize {
 pub fn flip_faces(m: &mut Mesh, sel: &[bool]) {
     for f in 0..m.num_faces() {
         if sel[f] {
-            let (s, e) = (m.face_start[f] as usize, m.face_start[f + 1] as usize);
-            m.corners[s..e].reverse();
+            m.flip_face(f);
         }
     }
 }
@@ -744,22 +742,14 @@ pub fn merge_coplanar(m: &Mesh, angle_deg: f64) -> Mesh {
             on_open_edge[e[0].b as usize] = true;
         }
     }
-    let mut out = Mesh::with_positions(m.positions.clone());
     let mut roots: Vec<u32> = members.keys().copied().collect();
     roots.sort_unstable();
-    for root in roots {
+    // First decide which groups merge into one outline; a vertex may only be dropped when
+    // every group around it merges, or the faces that keep it would be left with a T-junction.
+    let mut loops: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &root in &roots {
         let faces = &members[&root];
-        let keep_as_is = |out: &mut Mesh| {
-            for &f in faces {
-                out.push_face(m.face(f as usize));
-            }
-        };
-        if faces.len() == 1 {
-            keep_as_is(&mut out);
-            continue;
-        }
-        if faces.iter().any(|&f| normals[f as usize].dot(normals[root as usize]) < cos_t) {
-            keep_as_is(&mut out);
+        if faces.len() == 1 || faces.iter().any(|&f| normals[f as usize].dot(normals[root as usize]) < cos_t) {
             continue;
         }
         // Directed boundary edges of the group.
@@ -782,7 +772,6 @@ pub fn merge_coplanar(m: &Mesh, angle_deg: f64) -> Mesh {
             }
         }
         if !simple || next.is_empty() {
-            keep_as_is(&mut out);
             continue;
         }
         let start = *next.keys().min().unwrap();
@@ -796,15 +785,25 @@ pub fn merge_coplanar(m: &Mesh, angle_deg: f64) -> Mesh {
             }
         }
         if cur != start || lp.len() != next.len() {
-            keep_as_is(&mut out); // more than one loop: the region has a hole
-            continue;
+            continue; // more than one loop: the region has a hole
         }
-        // Drop collinear vertices that only this group and one neighbour use.
+        loops.insert(root, lp);
+    }
+    let mut out = Mesh::with_positions(m.positions.clone());
+    for root in roots {
+        let faces = &members[&root];
+        let Some(lp) = loops.get(&root) else {
+            for &f in faces {
+                out.push_face(m.face(f as usize));
+            }
+            continue;
+        };
+        // Drop collinear vertices that only merged groups use.
         let k = lp.len();
         let mut poly = Vec::with_capacity(k);
         for i in 0..k {
             let v = lp[i];
-            let removable = vgroups[v as usize].len() <= 2 && !on_open_edge[v as usize] && {
+            let removable = vgroups[v as usize].len() <= 2 && vgroups[v as usize].iter().all(|g| loops.contains_key(g)) && !on_open_edge[v as usize] && {
                 let p = m.positions[v as usize];
                 let a = (p - m.positions[lp[(i + k - 1) % k] as usize]).normalize_or_zero();
                 let b = (m.positions[lp[(i + 1) % k] as usize] - p).normalize_or_zero();
@@ -817,7 +816,9 @@ pub fn merge_coplanar(m: &Mesh, angle_deg: f64) -> Mesh {
         if poly.len() >= 3 {
             out.push_face(&poly);
         } else {
-            keep_as_is(&mut out);
+            for &f in faces {
+                out.push_face(m.face(f as usize));
+            }
         }
     }
     out.compact();

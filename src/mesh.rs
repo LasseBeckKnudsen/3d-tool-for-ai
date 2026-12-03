@@ -14,6 +14,11 @@ pub struct Mesh {
     /// `face_start[f]..face_start[f+1]` indexes `corners`. Length is `faces + 1`.
     pub face_start: Vec<u32>,
     pub corners: Vec<u32>,
+    /// Texture coordinates, one per corner. Empty when the mesh has no UVs.
+    pub uvs: Vec<[f32; 2]>,
+    /// Named face groups: per face, 0 for none or 1 + index into `tag_names`. Empty when unused.
+    pub face_tag: Vec<u32>,
+    pub tag_names: Vec<String>,
 }
 
 /// One use of an undirected edge by a face.
@@ -60,11 +65,11 @@ impl Edges {
 
 impl Mesh {
     pub fn new() -> Self {
-        Mesh { positions: Vec::new(), face_start: vec![0], corners: Vec::new() }
+        Mesh { face_start: vec![0], ..Default::default() }
     }
 
     pub fn with_positions(positions: Vec<V3>) -> Self {
-        Mesh { positions, face_start: vec![0], corners: Vec::new() }
+        Mesh { positions, face_start: vec![0], ..Default::default() }
     }
 
     pub fn from_faces<F: AsRef<[u32]>>(positions: Vec<V3>, faces: &[F]) -> Self {
@@ -160,17 +165,105 @@ impl Mesh {
     /// Reverse the winding of every face.
     pub fn flip(&mut self) {
         for f in 0..self.num_faces() {
-            let (s, e) = (self.face_start[f] as usize, self.face_start[f + 1] as usize);
-            self.corners[s..e].reverse();
+            self.flip_face(f);
         }
+    }
+
+    /// Reverse one face's winding, keeping its UVs attached to the right corners.
+    pub fn flip_face(&mut self, f: usize) {
+        let (s, e) = (self.face_start[f] as usize, self.face_start[f + 1] as usize);
+        self.corners[s..e].reverse();
+        if self.uvs.len() == self.corners.len() {
+            self.uvs[s..e].reverse();
+        }
+    }
+
+    pub fn has_uvs(&self) -> bool {
+        !self.uvs.is_empty() && self.uvs.len() == self.corners.len()
+    }
+    pub fn has_tags(&self) -> bool {
+        !self.face_tag.is_empty() && self.face_tag.len() == self.num_faces() && self.face_tag.iter().any(|t| *t != 0)
+    }
+
+    /// Drop per-corner and per-face data that no longer lines up with the topology.
+    /// Returns (uvs dropped, tags dropped).
+    pub fn sanitize(&mut self) -> (bool, bool) {
+        let mut dropped = (false, false);
+        if !self.uvs.is_empty() && self.uvs.len() != self.corners.len() {
+            self.uvs.clear();
+            dropped.0 = true;
+        }
+        if !self.face_tag.is_empty() && self.face_tag.len() != self.num_faces() {
+            self.face_tag.clear();
+            dropped.1 = true;
+        }
+        dropped
+    }
+
+    /// Id of a tag name (1-based), creating it when missing.
+    pub fn tag_id(&mut self, name: &str) -> u32 {
+        match self.tag_names.iter().position(|n| n == name) {
+            Some(i) => i as u32 + 1,
+            None => {
+                self.tag_names.push(name.to_string());
+                self.tag_names.len() as u32
+            }
+        }
+    }
+    pub fn find_tag(&self, name: &str) -> Option<u32> {
+        self.tag_names.iter().position(|n| n == name).map(|i| i as u32 + 1)
+    }
+    /// Give the masked faces a tag name.
+    pub fn tag_faces(&mut self, sel: &[bool], name: &str) {
+        let id = self.tag_id(name);
+        let nf = self.num_faces();
+        if self.face_tag.len() != nf {
+            self.face_tag = vec![0; nf];
+        }
+        for f in 0..nf {
+            if sel[f] {
+                self.face_tag[f] = id;
+            }
+        }
+    }
+    /// (name, face count) for every tag in use.
+    pub fn tag_counts(&self) -> Vec<(String, usize)> {
+        if self.face_tag.len() != self.num_faces() {
+            return vec![];
+        }
+        let mut counts = vec![0usize; self.tag_names.len() + 1];
+        for &t in &self.face_tag {
+            if (t as usize) < counts.len() {
+                counts[t as usize] += 1;
+            }
+        }
+        self.tag_names.iter().enumerate().map(|(i, n)| (n.clone(), counts[i + 1])).filter(|(_, c)| *c > 0).collect()
     }
 
     pub fn append(&mut self, other: &Mesh) {
         let off = self.positions.len() as u32;
+        let (nf0, nc0) = (self.num_faces(), self.corners.len());
+        let keep_uvs = (nf0 == 0 || self.has_uvs()) && other.has_uvs();
         self.positions.extend_from_slice(&other.positions);
         for f in other.faces() {
             let vs: Vec<u32> = f.iter().map(|v| v + off).collect();
             self.push_face(&vs);
+        }
+        if keep_uvs {
+            self.uvs.truncate(nc0);
+            self.uvs.extend_from_slice(&other.uvs);
+        } else {
+            self.uvs.clear();
+        }
+        if self.has_tags() || other.has_tags() {
+            self.face_tag.resize(nf0, 0);
+            let map: Vec<u32> = other.tag_names.clone().iter().map(|n| self.tag_id(n)).collect();
+            for f in 0..other.num_faces() {
+                let t = other.face_tag.get(f).copied().unwrap_or(0);
+                self.face_tag.push(if t == 0 { 0 } else { map[t as usize - 1] });
+            }
+        } else {
+            self.face_tag.clear();
         }
     }
 
@@ -230,6 +323,44 @@ impl Mesh {
         n
     }
 
+    /// Per-corner shading normals. Faces around a vertex are averaged together when they
+    /// are within `angle_deg` of the corner's own face, so creases sharper than that stay crisp.
+    pub fn corner_normals(&self, angle_deg: f64) -> Vec<V3> {
+        let nf = self.num_faces();
+        let raw: Vec<V3> = (0..nf).map(|f| self.face_normal_raw(f)).collect();
+        let unit: Vec<V3> = raw.iter().map(|n| n.normalize_or_zero()).collect();
+        let vf = self.vert_faces();
+        let cos_t = angle_deg.to_radians().cos() - 1e-9;
+        let mut out = Vec::with_capacity(self.corners.len());
+        for f in 0..nf {
+            for &v in self.face(f) {
+                let mut n = V3::ZERO;
+                for &g in &vf[v as usize] {
+                    if unit[f].dot(unit[g as usize]) >= cos_t {
+                        n += raw[g as usize];
+                    }
+                }
+                let n = n.normalize_or_zero();
+                out.push(if n == V3::ZERO { unit[f] } else { n });
+            }
+        }
+        out
+    }
+
+    /// Triangulate every face, also returning the corner index (into `corners`) of each
+    /// triangle vertex so per-corner data can follow.
+    pub fn triangulate_corners(&self) -> (Vec<[u32; 3]>, Vec<[u32; 3]>, Vec<u32>) {
+        let (tris, src) = self.triangulate();
+        let mut cor = Vec::with_capacity(tris.len());
+        for (t, &f) in tris.iter().zip(&src) {
+            let base = self.face_start[f as usize];
+            let vs = self.face(f as usize);
+            let find = |v: u32| base + vs.iter().position(|x| *x == v).unwrap_or(0) as u32;
+            cor.push([find(t[0]), find(t[1]), find(t[2])]);
+        }
+        (tris, cor, src)
+    }
+
     /// Triangulate every face. Returns triangles and, for each, the source face index.
     pub fn triangulate(&self) -> (Vec<[u32; 3]>, Vec<u32>) {
         let mut tris = Vec::with_capacity(self.num_triangles());
@@ -268,11 +399,19 @@ impl Mesh {
     /// Keep only faces for which `keep` returns true (vertices are left untouched).
     pub fn retain_faces(&mut self, mut keep: impl FnMut(usize) -> bool) {
         let mut out = Mesh::with_positions(std::mem::take(&mut self.positions));
+        let (uv, tags) = (self.has_uvs(), self.face_tag.len() == self.num_faces() && !self.face_tag.is_empty());
         for f in 0..self.num_faces() {
             if keep(f) {
                 out.push_face(self.face(f));
+                if uv {
+                    out.uvs.extend_from_slice(&self.uvs[self.face_start[f] as usize..self.face_start[f + 1] as usize]);
+                }
+                if tags {
+                    out.face_tag.push(self.face_tag[f]);
+                }
             }
         }
+        out.tag_names = std::mem::take(&mut self.tag_names);
         *self = out;
     }
 

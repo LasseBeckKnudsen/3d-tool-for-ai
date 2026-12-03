@@ -6,6 +6,7 @@ description = "Headless, agent-first 3D modeling tool: JSON operations, MCP serv
 
 [dependencies]
 glam = "0.34.3"
+jpeg-decoder = { version = "0.3.2", default-features = false }
 manifold-rust = "0.19.6"
 png = "0.18.1"
 serde = { version = "1.0.229", features = ["derive"] }

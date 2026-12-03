@@ -40,7 +40,7 @@ fn catalogue() -> String {
 
 pub fn tools() -> Value {
     let run_desc = format!(
-        "Run a batch of 3D modeling operations in order and get a JSON result per operation. This is the main tool: it creates, edits, verifies, renders and exports.\n\n{}\n\nEach operation is {{\"op\": name, ...params}}. Every operation that changes the scene returns a health summary of the object (size, centre, watertight, issues), so check it instead of assuming success. By default the batch is atomic: if one operation fails, none are applied and the error says which one and why. A `render` operation in the batch returns its image.\n\nCreate operations also accept: name?, at?, rotate?, anchor? (origin|bottom|center), color?, replace?.\nFace selection (`faces`): \"all\", [ids], {{\"side\":\"+z\"}}, {{\"side\":\"+z\",\"extreme\":true}}, {{\"normal\":[x,y,z],\"angle\":deg}}, {{\"box\":[[min],[max]]}}, {{\"and\":[..]}}, {{\"or\":[..]}}, {{\"not\":q}}.\n\nOperations (a trailing ? marks optional parameters; call kiln_ops for full docs):\n{}",
+        "Run a batch of 3D modeling operations in order and get a JSON result per operation. This is the main tool: it creates, edits, verifies, renders and exports.\n\n{}\n\nEach operation is {{\"op\": name, ...params}}. Every operation that changes the scene returns a health summary of the object (size, centre, watertight, issues), so check it instead of assuming success. By default the batch is atomic: if one operation fails, none are applied and the error says which one and why. Operations that draw a picture (render, section, variants, uv_layout, reference) return the image. When a result has `hints` or `spec`, read them: they say what the step broke and which acceptance checks still fail. New to a kind of task? Run {{\"op\":\"guide\"}} first.\n\nCreate operations also accept: name?, at?, rotate?, anchor? (origin|bottom|center), color?, replace?.\nFace selection (`faces`): \"all\", [ids], {{\"side\":\"+z\"}}, {{\"side\":\"+z\",\"extreme\":true}}, {{\"normal\":[x,y,z],\"angle\":deg}}, {{\"box\":[[min],[max]]}}, a face name such as \"top\" or \"hole.*\" (primitives and boolean tools name their faces; `name_faces` adds your own), {{\"and\":[..]}}, {{\"or\":[..]}}, {{\"not\":q}}.\n\nOperations (a trailing ? marks optional parameters; call kiln_ops for full docs):\n{}",
         handlers::CONVENTIONS,
         catalogue()
     );
@@ -75,7 +75,15 @@ pub fn tools() -> Value {
                     "objects": {"type": "array", "items": {"type": "string"}, "description": "Objects to draw. Default: all."},
                     "views": {"description": "List of front, back, left, right, top, bottom, iso or {\"azimuth\":deg,\"elevation\":deg}; or \"turntable\" (8 views around) or \"all\" (6 sides)."},
                     "size": {"type": "integer", "description": "Pixels per view, 64 to 2048. Default 512."},
+                    "object": {"type": "string", "description": "Draw one object."},
                     "wireframe": {"type": "boolean", "description": "Draw face edges to show topology. Default false."},
+                    "mode": {"type": "string", "enum": ["shaded", "normals", "depth", "uv", "silhouette"], "description": "shaded (default), normals (surface direction as colour), depth (near is bright), uv (checkerboard through the UVs), silhouette (outline only)."},
+                    "highlight": {"description": "Face selection to preview on one object: matched faces are drawn orange. Check a selection before editing with it."},
+                    "color_by": {"type": "string", "enum": ["object", "names"], "description": "\"names\" colours faces by face name."},
+                    "section": {"type": "object", "description": "Cut the view open: {\"axis\":\"x|y|z\",\"at\":number,\"flip\":bool} or {\"normal\":[x,y,z],\"point\":[x,y,z]}. Solid material in the cut is hatched orange."},
+                    "dimensions": {"type": "boolean", "description": "Draw overall width and height with values on axis-aligned views."},
+                    "labels": {"type": "boolean", "description": "Draw view names and size caption. Default true."},
+                    "axes": {"type": "boolean", "description": "Draw the world axes. Default true."},
                     "issues": {"type": "boolean", "description": "Draw the issue overlay. Default true."},
                     "path": {"type": "string", "description": "Where to save the PNG. Auto-numbered when omitted."}
                 }
@@ -87,6 +95,20 @@ pub fn tools() -> Value {
             "title": "Inspect geometry",
             "description": "Statistics and issue report. Counts, bounding box, surface area, volume, centre of mass, watertight/manifold/winding flags, and each issue (open boundaries, non-manifold edges, flipped or inverted normals, self-intersections, degenerate or duplicate faces, duplicate vertices, non-planar faces, disconnected shells) with element ids, locations and a suggested fix operation. Without an object it reports every object and flags ones that float apart from the rest.",
             "inputSchema": {"type": "object", "properties": {"object": {"type": "string", "description": "Object to inspect. Default: all."}}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "kiln_review",
+            "title": "Review the scene",
+            "description": "Critique the whole scene the way a careful reviewer would before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs and failed spec checks. Every finding comes with a suggested fix. Run it before calling a model done.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "kiln_guide",
+            "title": "Workflow playbooks",
+            "description": "Step-by-step playbooks for a kind of task with example operations: start, hard_surface, organic, from_reference (modelling from images), printable, game_asset, repair, uv, optimize, verify. Without a topic it lists them and returns the core loop. Read the relevant one before starting.",
+            "inputSchema": {"type": "object", "properties": {"topic": {"type": "string", "description": "Playbook to read."}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -135,10 +157,10 @@ impl Server {
                 };
                 let atomic = args.get("atomic").and_then(|a| a.as_bool()).unwrap_or(true);
                 let r = self.session.run_batch(ops, atomic);
-                let paths = r["results"].as_array().map(|l| l.iter().filter(|x| x["op"] == "render").filter_map(|x| x["path"].as_str().map(String::from)).collect()).unwrap_or_default();
+                let paths = r["results"].as_array().map(|l| l.iter().filter_map(|x| x["path"].as_str().filter(|p| p.ends_with(".png")).map(String::from)).collect()).unwrap_or_default();
                 (r, paths)
             }
-            "kiln_ops" | "kiln_inspect" | "kiln_scene" | "kiln_undo" | "kiln_render" => {
+            "kiln_ops" | "kiln_inspect" | "kiln_scene" | "kiln_undo" | "kiln_render" | "kiln_review" | "kiln_guide" => {
                 let op = &name[5..];
                 match self.session.exec(&with_op(op)) {
                     Ok(mut v) => {
@@ -176,7 +198,7 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "kiln", "title": "Kiln 3D modeling", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": format!("Kiln is a headless 3D modeling tool built for agents. {} Work in a loop: build with kiln_run, read the health summary each change returns, look with kiln_render, check numbers with kiln_inspect, fix, then export with kiln_run [{{\"op\":\"export\",\"path\":\"model.glb\"}}].", handlers::CONVENTIONS),
+                    "instructions": format!("Kiln is a headless 3D modeling tool built for agents. {} Work in a loop: build with kiln_run, read the health summary, hints and spec status each change returns, look with kiln_render, check numbers with kiln_inspect, fix, run kiln_review, then export with kiln_run [{{\"op\":\"export\",\"path\":\"model.glb\"}}].", handlers::CONVENTIONS),
                 }))
             }
             "ping" => Ok(json!({})),

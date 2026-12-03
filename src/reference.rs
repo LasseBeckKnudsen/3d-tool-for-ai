@@ -56,6 +56,7 @@ const ERRORS: &[(&str, &str)] = &[
     ("E_TOO_BIG", "The result would exceed 4 million faces."),
     ("E_IO", "A file could not be read, written or parsed."),
     ("E_NOTHING_TO_UNDO", "The operation log is empty."),
+    ("E_RECIPE", "A recipe step failed. Nothing from the recipe was applied; the message names the step."),
 ];
 
 fn esc(s: &str) -> String {
@@ -66,9 +67,9 @@ const GROUPS: &[(&str, &str, &str)] = &[
     ("create", "Create", "Make new objects. Every create operation also takes the placement parameters listed under it."),
     ("object", "Arrange", "Move, align, copy, combine and name whole objects."),
     ("edit", "Edit", "Change an object's geometry."),
-    ("verify", "Verify", "Look and measure. These never change the scene."),
+    ("verify", "Verify", "Look, measure, compare and judge. Only `spec` (and `variants` with `keep`) change anything."),
     ("io", "Files", "Read and write mesh files."),
-    ("session", "Session", "Undo, reset and self-documentation."),
+    ("session", "Session", "Undo, checkpoints, reusable recipes, playbooks and self-documentation."),
 ];
 
 pub fn html() -> String {
@@ -87,7 +88,7 @@ pub fn html() -> String {
 <ul class="facts">
 <li><b>{nops}</b> operations</li><li><b>{ntools}</b> MCP tools</li><li><b>{ncli}</b> CLI commands</li><li><b>4</b> file formats</li><li><b>13</b> issue checks</li>
 </ul>
-<nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
+<nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
 <main class="wrap">
 "##,
@@ -102,11 +103,11 @@ pub fn html() -> String {
 <p>Every operation that changes the scene answers with a compact summary of the object it touched: size, bounding box, whether it is watertight, and any issue codes. The agent finds out a step went wrong on that step, without asking.</p>
 <ol class="steps">
 <li><b>Build</b><span>Send a batch of operations. A failing batch rolls back completely.</span></li>
-<li><b>Read the summary</b><span>Each change reports size, watertightness and issues.</span></li>
-<li><b>Look</b><span>Render a labelled four-view sheet with problems drawn on it.</span></li>
-<li><b>Check numbers</b><span>Inspect volume, area, topology and issue locations.</span></li>
-<li><b>Fix or undo</b><span>Each issue names the operation that fixes it.</span></li>
-<li><b>Export</b><span>Write GLB, OBJ, STL or PLY.</span></li>
+<li><b>Read the summary</b><span>Each change reports size, watertightness, issues, what the step broke and which spec checks still fail.</span></li>
+<li><b>Look</b><span>Render a labelled four-view sheet with problems drawn on it, or a section, selection preview or variant sheet.</span></li>
+<li><b>Check numbers</b><span>Inspect volume, area, wall thickness, topology and issue locations.</span></li>
+<li><b>Fix or undo</b><span>Each issue names the operation that fixes it. Checkpoints give a way back.</span></li>
+<li><b>Review and export</b><span>One critique of the whole scene, then GLB, OBJ, STL or PLY.</span></li>
 </ol>
 <div class="split">
 <figure class="shot"><img alt="Four-view preview: a mug with a handle, a displaced rock and a deliberately broken box on a table. The broken box shows a red open edge, yellow flipped-normal edges and a magenta inside face." src="data:image/png;base64,"##);
@@ -136,6 +137,31 @@ pub fn html() -> String {
 </section>
 "##);
 
+    // ---- features
+    h.push_str(r##"<section id="features"><h2>What it supports</h2>
+<div class="scroll"><table><thead><tr><th>Area</th><th>What an agent can do</th><th>Operations</th></tr></thead><tbody>
+<tr><td>Modeling</td><td>Primitives, 2D outlines extruded, profiles revolved, tubes along paths, exact booleans, extrude, inset, bevel, subdivide, mirror, arrays, solidify, deform, displace, repair.</td><td>the create and edit groups</td></tr>
+<tr><td>Named faces</td><td>Refer to faces by name instead of id. Primitives name their own (top, bottom, side, left, right, front, back), a boolean names the faces its tool made after the tool, and names follow the faces through later edits.</td><td><code>name_faces</code>, any <code>faces</code> query</td></tr>
+<tr><td>Normals</td><td>Flat by default. Smooth shading with an angle limit so curved parts look round and hard edges stay crisp. Used in renders and written to GLB and OBJ.</td><td><code>shade</code>, <code>recalc_normals</code>, <code>flip</code>, render mode <code>normals</code></td></tr>
+<tr><td>UV mapping</td><td>Five unwrap methods with quality numbers (islands, coverage, area distortion), a checker preview on the model and a layout picture in texture space. UVs are written to GLB and OBJ and read from OBJ.</td><td><code>unwrap</code>, <code>uv_layout</code>, render mode <code>uv</code></td></tr>
+<tr><td>Optimisation</td><td>Four reduction methods. <code>optimize</code> runs them all, measures each against the original (deviation, volume, watertightness, issues), applies the best or only reports. Voxel remesh fuses overlapping shells into one clean skin.</td><td><code>optimize</code>, <code>decimate</code>, <code>remesh</code>, <code>quads</code>, <code>merge_coplanar</code>, <code>compare</code></td></tr>
+<tr><td>Reference images</td><td>Measure a picture's proportions, trace its outline into a prism or a lathe, carve a solid from front, side and top views, and score the model's outline against the picture with an overlay that shows where it differs.</td><td><code>reference_info</code>, <code>trace</code>, <code>carve</code>, <code>reference</code></td></tr>
+<tr><td>Seeing more</td><td>Preview a face selection before using it, cut the model open, draw dimensions on the views, view depth, normals or outline only.</td><td><code>render</code> with <code>highlight</code>, <code>section</code>, <code>dimensions</code>, <code>mode</code>; <code>section</code></td></tr>
+<tr><td>Trying options</td><td>Run the same steps with several parameter values and get one picture with all results side by side, without touching the scene.</td><td><code>variants</code></td></tr>
+<tr><td>Knowing when it is done</td><td>Record acceptance checks (sizes, closed, one shell, triangle budget, wall thickness, UVs, outline match to a reference). Every later result reports the score.</td><td><code>spec</code>, <code>check</code>, <code>review</code></td></tr>
+<tr><td>Safety net</td><td>Atomic batches, undo, named checkpoints, and measuring what changed since a checkpoint.</td><td><code>undo</code>, <code>checkpoint</code>, <code>restore</code>, <code>compare</code></td></tr>
+<tr><td>Reuse</td><td>Save a parametric sequence with arithmetic on its parameters and run it again with other values.</td><td><code>recipe_save</code>, <code>recipe</code>, <code>recipes</code></td></tr>
+<tr><td>Guidance</td><td>Ten playbooks by task type, hints in results when a step introduces a problem, and a scene critique with a fix per finding.</td><td><code>guide</code>, <code>review</code></td></tr>
+</tbody></table></div>
+<h3>Hints and spec status in results</h3>
+<p>A result gains a <code>hints</code> list when the step introduced an issue the object did not have, opened a closed mesh or dropped its UVs, and a <code>spec</code> entry when the object has acceptance checks.</p>
+<pre class="code"><code>{"op": "transform", "object": "body", "result": {"size": [2.4, 1, 1.3], "watertight": true, ...},
+ "spec": {"passing": 2, "of": 4,
+          "failing": ["size.x: x is 2.4, wanted 1.96 to 2.04",
+                      "max_triangles: 216 triangles, limit 100; `optimize` can reduce them"]}}</code></pre>
+</section>
+"##);
+
     // ---- MCP
     h.push_str(r##"<section id="mcp"><h2>MCP tools</h2>
 <p>Start the server with <code>kiln mcp</code>. It speaks the Model Context Protocol over stdio. The tool list is short on purpose: one tool runs any operation, and the rest are shortcuts for what agents do constantly. The description of <code>kiln_run</code> carries the whole operation catalogue, so an agent can start modeling without a discovery call.</p>
@@ -145,7 +171,7 @@ pub fn html() -> String {
         let name = t["name"].as_str().unwrap_or("");
         let desc = t["description"].as_str().unwrap_or("");
         let first = desc.split("\n").next().unwrap_or("");
-        let short = if name == "kiln_run" { "Run a batch of operations in order and return a JSON result for each. Atomic by default. A render operation in the batch returns its image." } else { first.split(". ").next().unwrap_or(first) };
+        let short = if name == "kiln_run" { "Run a batch of operations in order and return a JSON result for each. Atomic by default. Operations that draw a picture return the image." } else { first.split(". ").next().unwrap_or(first) };
         let args: Vec<String> = t["inputSchema"]["properties"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         let read_only = t["annotations"]["readOnlyHint"] == serde_json::json!(true);
         let _ = writeln!(
@@ -158,7 +184,7 @@ pub fn html() -> String {
         );
     }
     h.push_str(r##"</tbody></table></div>
-<p class="small">Tool results are JSON text. <code>kiln_render</code>, and any <code>render</code> inside <code>kiln_run</code>, also return the PNG as an image block. With <code>--project</code> the scene is saved after every call.</p>
+<p class="small">Tool results are JSON text. <code>kiln_render</code>, and any operation inside <code>kiln_run</code> that draws a picture (<code>render</code>, <code>section</code>, <code>variants</code>, <code>uv_layout</code>, <code>reference</code>), also return the PNG as an image block. With <code>--project</code> the scene is saved after every call.</p>
 <pre class="code"><code>{"mcpServers": {"kiln": {"command": "kiln", "args": ["mcp", "--project", "model.kiln", "--dir", "out"]}}}</code></pre>
 </section>
 "##);
@@ -241,7 +267,7 @@ pub fn html() -> String {
         r##"<section id="selection"><h2>Face selection</h2>
 <p>Blender keeps a selection that every tool silently reads. Kiln keeps none. An operation that works on faces takes a <code>faces</code> query and resolves it against the mesh as it is at that moment. Queries describe faces by where they are and which way they point, which survives edits; raw ids are also accepted but change after any topology edit.</p>
 <pre class="code"><code>{}</code></pre>
-<p class="small">When a query matches nothing the operation fails and the error reports how many faces point each way, so the next query can be right. The <code>faces</code> operation lists matches with id, centre, normal and area.</p>
+<p class="small">Check a query before editing with it: <code>{{"op":"render","object":"body","highlight":"top"}}</code> paints the matched faces orange. When a query matches nothing the operation fails and the error reports how many faces point each way, so the next query can be right. The <code>faces</code> operation lists matches with id, centre, normal and area.</p>
 </section>
 "##,
         esc(handlers::SELECTION_DOC)
@@ -253,9 +279,9 @@ pub fn html() -> String {
 <div class="cols3">
 <div><h3>Automatic summary</h3><p>Attached to every change: vertex and face counts, size, bounding box, watertight flag and the codes of any errors or warnings. Self-intersection is included for meshes up to 30,000 triangles.</p></div>
 <div><h3><code>inspect</code></h3><p>Counts by face type, bounding box, surface area, volume, centre of mass, shell count, hole count, sharp edges, Euler characteristic and genus, plus flags for watertight, manifold and consistent winding. Then every issue with a count, sample element ids, sample locations and the fix.</p></div>
-<div><h3><code>render</code></h3><p>Front, right, top and iso by default; any of six sides, custom azimuth and elevation, an eight-view turntable, optional wireframe. Software rasteriser: no GPU, same pixels on every machine.</p></div>
+<div><h3><code>render</code></h3><p>Front, right, top and iso by default; any of six sides, custom azimuth and elevation, an eight-view turntable, optional wireframe. Modes: shaded, normals, depth, UV checker, silhouette. Extras: selection highlight, colour by face name, a cut section, dimension lines. Software rasteriser: no GPU, same pixels on every machine.</p></div>
 </div>
-<p><code>inspect</code> gives one verdict: <b>clean</b>, <b>needs_attention</b> (warnings), <b>broken</b> (errors) or <b>empty</b>. On a whole scene it also names objects that float apart from everything else. <code>measure</code> reports the gap, overlap and offset between two objects, and <code>faces</code> lists faces by query.</p>
+<p><code>inspect</code> gives one verdict: <b>clean</b>, <b>needs_attention</b> (warnings), <b>broken</b> (errors) or <b>empty</b>. On a whole scene it also names objects that float apart from everything else. <code>inspect</code> on one object also reports the thinnest wall, UV quality, shading and face names. <code>measure</code> reports the gap, overlap, offset and closest surface distance between two objects, <code>section</code> measures a cross-section, <code>compare</code> measures how far two surfaces are apart, and <code>faces</code> lists faces by query. <code>review</code> puts it together for the whole scene.</p>
 <div class="scroll"><table><thead><tr><th>Issue code</th><th>Severity</th><th>Meaning</th><th>Suggested fix</th></tr></thead><tbody>
 "##);
     for (code, sev, what, fix) in ISSUES {
@@ -276,13 +302,14 @@ pub fn html() -> String {
     // ---- files
     h.push_str(r##"<section id="files"><h2>Files</h2>
 <div class="scroll"><table><thead><tr><th>Format</th><th>Import</th><th>Export</th><th>Up axis</th><th>Notes</th></tr></thead><tbody>
-<tr><td>GLB (binary glTF 2.0)</td><td>Yes</td><td>Yes</td><td>Y</td><td>Export writes one mesh, node and coloured material per object, with flat normals. Import reads triangle primitives, applies node transforms and merges split vertices.</td></tr>
-<tr><td>OBJ</td><td>Yes</td><td>Yes</td><td>Y</td><td>Keeps quads and n-gons. One <code>o</code> group per object. Negative indices are understood.</td></tr>
+<tr><td>GLB (binary glTF 2.0)</td><td>Yes</td><td>Yes</td><td>Y</td><td>Export writes one mesh, node and coloured material per object, with normals (flat, or smooth where <code>shade</code> is set) and UVs when the object has them. Import reads triangle primitives, applies node transforms and merges split vertices; UVs are not imported.</td></tr>
+<tr><td>OBJ</td><td>Yes</td><td>Yes</td><td>Y</td><td>Keeps quads and n-gons. One <code>o</code> group per object. Negative indices are understood. UVs are written and read; smooth normals are written.</td></tr>
 <tr><td>STL</td><td>Yes</td><td>Yes (binary)</td><td>Z</td><td>Binary files are recognised by size, not by the word "solid". Loose triangles are welded back into a connected mesh on import.</td></tr>
 <tr><td>PLY</td><td>Yes (ASCII and binary little-endian)</td><td>Yes (ASCII)</td><td>Z</td><td>Keeps polygons. Export writes object colour per vertex.</td></tr>
 </tbody></table></div>
 <p>Kiln converts between its Z-up space and Y-up files automatically; <code>up_axis</code> overrides the default. <code>export</code> still writes a file with problems but lists them as warnings, including open meshes when the target is STL.</p>
-<p><b>Projects.</b> <code>--project model.kiln</code> stores the scene and the log of operations that built it as JSON. The log is a readable recipe: <code>kiln replay</code> rebuilds the model from it, and undo works across separate command-line invocations.</p>
+<p><b>Reference images</b> are PNG or JPEG. <b>Recipes</b> are JSON files in <code>kiln_recipes/</code> under the working directory.</p>
+<p><b>Projects.</b> <code>--project model.kiln</code> stores the scene (with UVs, face names, shading, specs and checkpoints) and the log of operations that built it as JSON. The log is a readable recipe: <code>kiln replay</code> rebuilds the model from it, and undo works across separate command-line invocations.</p>
 </section>
 "##);
 
@@ -291,11 +318,18 @@ pub fn html() -> String {
 <p>One Rust crate, one binary, no GPU, no windowing and no system libraries. It builds the same on Linux, macOS and Windows with <code>cargo build --release</code>.</p>
 <pre class="mermaid">
 flowchart TD
-  A[AI agent] -->|JSON-RPC over stdio| M[mcp: 6 tools]
+  A[AI agent] -->|JSON-RPC over stdio| M[mcp: 8 tools]
   A -->|shell| C[cli: run, do, inspect, render...]
   M --> S
   C --> S
-  S[session: dispatcher, strict validation, batches, op log, undo] --> H[handlers: the operation table]
+  S[session: dispatcher, validation, batches, op log, undo, checkpoints, name carry-over] --> H[handlers: the operation table]
+  S --> G[guide: hints, specs, review, playbooks, recipes]
+  H --> U[uv: unwrap and UV stats]
+  H --> X[remesh: voxel, cluster, quads, scoring]
+  H --> F[imgcmp: reference images]
+  U --> D
+  X --> D
+  D --> V[bvh: closest point and ray queries]
   H --> P[primitives]
   H --> O[ops: extrude, bevel, subdivide, decimate...]
   H --> B[boolean: manifold-rust kernel]
@@ -309,16 +343,21 @@ flowchart TD
   N --> R
 </pre>
 <div class="scroll"><table><thead><tr><th>Module</th><th>Role</th></tr></thead><tbody>
-<tr><td><code>mesh</code></td><td>The one mesh representation: flat arrays of f64 positions, face offsets and corner vertex indices. Triangles, quads and n-gons. Edge tables and adjacency are built on demand by the operator that needs them.</td></tr>
+<tr><td><code>mesh</code></td><td>The one mesh representation: flat arrays of f64 positions, face offsets and corner vertex indices, plus optional per-corner UVs and per-face names. Triangles, quads and n-gons. Edge tables and adjacency are built on demand by the operator that needs them.</td></tr>
 <tr><td><code>primitives</code></td><td>Box, plane, spheres, cylinder, cone, torus, capsule, prism from a 2D outline, lathe from a profile, tube along a path.</td></tr>
 <tr><td><code>ops</code></td><td>Mesh operators as pure functions over a mesh and a face mask.</td></tr>
 <tr><td><code>boolean</code></td><td>Union, difference, intersection, plane trim and convex hull through <code>manifold-rust</code>, a pure-Rust port of the Manifold kernel. Clean solids take the exact path; messy input falls back to its robust engine.</td></tr>
 <tr><td><code>select</code></td><td>Resolves a face query to a mask. Stateless.</td></tr>
 <tr><td><code>analysis</code></td><td>Statistics and the 13 issue checks, with element ids, locations and fixes.</td></tr>
-<tr><td><code>render</code></td><td>Orthographic z-buffer rasteriser with 2x supersampling, crease and silhouette lines, wireframe, issue overlay and a built-in bitmap font for labels.</td></tr>
+<tr><td><code>render</code></td><td>Orthographic z-buffer rasteriser with 2x supersampling, flat or smooth shading, crease and silhouette lines, wireframe, issue overlay, display modes, clip-plane sections, dimension lines, sheet composition and a built-in bitmap font for labels.</td></tr>
+<tr><td><code>bvh</code></td><td>Bounding volume hierarchy over triangles: closest point and ray queries. Behind wall thickness, surface deviation, surface distance, name carry-over and voxel remeshing.</td></tr>
+<tr><td><code>uv</code></td><td>Unwrap methods, island packing, UV quality numbers and the layout picture.</td></tr>
+<tr><td><code>remesh</code></td><td>Surface nets on a voxel grid, vertex clustering, triangle-to-quad pairing, and the scoring that compares optimisation candidates.</td></tr>
+<tr><td><code>imgcmp</code></td><td>Reads PNG and JPEG, separates subject from background, measures proportions, traces outlines and compares silhouettes.</td></tr>
+<tr><td><code>guide</code></td><td>Playbooks, per-step hints, acceptance specs, the scene review, and the parameter substitution and arithmetic used by recipes and variants.</td></tr>
 <tr><td><code>io</code></td><td>Readers and writers for GLB, OBJ, STL and PLY.</td></tr>
-<tr><td><code>session</code></td><td>Scene of named objects, the dispatcher, strict parameter validation, atomic batches, the operation log, undo and project files.</td></tr>
-<tr><td><code>handlers</code></td><td>The operation table: name, parameters, documentation, example and implementation for each operation. Validation, <code>kiln ops</code>, the MCP tool description and this page all read it.</td></tr>
+<tr><td><code>session</code></td><td>Scene of named objects, the dispatcher, strict parameter validation, atomic batches, the operation log, undo, checkpoints and project files. After each change it drops data that no longer fits the topology and carries face names across by matching new faces to the old surface.</td></tr>
+<tr><td><code>handlers</code>, <code>handlers2</code></td><td>The operation table: name, parameters, documentation, example and implementation for each operation. Validation, <code>kiln ops</code>, the MCP tool description and this page all read it.</td></tr>
 <tr><td><code>mcp</code>, <code>main</code></td><td>The two front ends. Both are thin: they parse input, call the session and print JSON.</td></tr>
 </tbody></table></div>
 <h3>What changed from Blender, and why</h3>
@@ -332,6 +371,10 @@ flowchart TD
 <tr><td>One idea has several names: the weld distance is threshold, dist, merge_dist or merge_threshold.</td><td>One name per idea: distance, angle, segments, count, axis, seed.</td></tr>
 <tr><td>Verification is a viewport screenshot.</td><td>Deterministic labelled views with defects drawn on, plus numbers.</td></tr>
 <tr><td>The usual MCP bridge is one tool that runs arbitrary Python.</td><td>A typed, documented, validated operation set.</td></tr>
+<tr><td>Face ids change after every edit, and vertex groups need manual upkeep.</td><td>Face names are assigned automatically and follow the faces through edits.</td></tr>
+<tr><td>Trying alternatives means duplicating objects and collections by hand.</td><td><code>variants</code> runs the alternatives, pictures them together and leaves the scene alone.</td></tr>
+<tr><td>Nothing says whether the model meets the brief.</td><td><code>spec</code> records the brief as checks; every result reports the score.</td></tr>
+<tr><td>Matching a reference image is done by eye against a background image.</td><td><code>trace</code> and <code>carve</code> start from the image; <code>reference</code> scores the match and says where it is off.</td></tr>
 </tbody></table></div>
 </section>
 "##);
@@ -339,11 +382,16 @@ flowchart TD
     // ---- limits
     h.push_str(r##"<section id="limits"><h2>Limits today</h2>
 <ul class="plain">
-<li><b>Geometry only.</b> One colour per object. No UVs, textures, materials beyond colour, armatures or animation.</li>
+<li><b>No textures or materials</b> beyond one colour per object. UVs are created and exported, but nothing paints or bakes onto them. No armatures or animation.</li>
+<li><b>UVs</b> are dropped by any operation that changes topology (the result says so), so unwrap last. Islands are packed in rows, not nested tightly. UVs are imported from OBJ only.</li>
+<li><b>Reference images</b> are compared by outline only, from the six axis views, and need a plain or transparent background. Perspective photos give rough proportions at best. <code>trace</code> ignores enclosed openings; <code>carve</code> cannot see hollows that no outline shows.</li>
+<li><b>Voxel remesh</b> rounds sharp edges and loses detail smaller than a voxel. Pinched spots thinner than a voxel are filled.</li>
+<li><b>Face names</b> are one per face. After edits that move the surface a long way (heavy smoothing or displacement) some faces can lose their name.</li>
 <li><b>Bevel</b> works on closed meshes and fails cleanly, rather than producing bad geometry, when the width is larger than the faces around an edge. Bevel parts before a boolean, not after.</li>
 <li><b>Inset</b> treats each face on its own; there is no region inset.</li>
-<li><b>Booleans</b> need closed solids. Flat regions of the result that contain a hole stay triangulated.</li>
-<li><b>Not yet built:</b> loop cut, bridge, edge and vertex selection, voxel remesh, wall-thickness and overhang analysis for 3D printing, perspective views, smooth shading in previews.</li>
+<li><b>Booleans</b> need closed solids. Flat regions of the result that contain a hole stay in pieces.</li>
+<li><b>Not yet built:</b> loop cut, bridge, edge and vertex selection, overhang analysis for 3D printing, perspective views.</li>
+<li><b>Platforms.</b> Built and tested on Linux. macOS and Windows should build unchanged (no system libraries) but have not been run.</li>
 <li><b>Self-intersection</b> detection finds faces that cross. Faces that overlap exactly in the same plane are not reported.</li>
 </ul>
 </section>

@@ -9,6 +9,8 @@ pub struct Named<'a> {
     pub name: &'a str,
     pub mesh: &'a Mesh,
     pub color: [f32; 3],
+    /// Smooth shading angle; None exports flat normals.
+    pub shade: Option<f64>,
 }
 
 pub struct Imported {
@@ -52,21 +54,49 @@ fn conv(p: V3, y_up: bool) -> V3 {
 
 fn export_obj(objects: &[Named], y_up: bool) -> String {
     let mut s = String::from("# kiln\n");
-    let mut base = 1usize;
+    let (mut base, mut vt_base, mut vn_base) = (1usize, 1usize, 1usize);
     for o in objects {
+        let m = o.mesh;
         let _ = writeln!(s, "o {}", o.name);
-        for p in &o.mesh.positions {
+        for p in &m.positions {
             let q = conv(*p, y_up);
             let _ = writeln!(s, "v {} {} {}", q.x as f32, q.y as f32, q.z as f32);
         }
-        for f in o.mesh.faces() {
+        let uv = m.has_uvs();
+        if uv {
+            for t in &m.uvs {
+                let _ = writeln!(s, "vt {} {}", t[0], t[1]);
+            }
+        }
+        let normals = o.shade.map(|a| m.corner_normals(a));
+        if let Some(ns) = &normals {
+            for n in ns {
+                let q = conv(*n, y_up);
+                let _ = writeln!(s, "vn {} {} {}", q.x as f32, q.y as f32, q.z as f32);
+            }
+            let _ = writeln!(s, "s 1");
+        }
+        let mut c = 0usize;
+        for f in m.faces() {
             s.push('f');
             for &v in f {
-                let _ = write!(s, " {}", v as usize + base);
+                let _ = match (uv, normals.is_some()) {
+                    (false, false) => write!(s, " {}", v as usize + base),
+                    (true, false) => write!(s, " {}/{}", v as usize + base, c + vt_base),
+                    (false, true) => write!(s, " {}//{}", v as usize + base, c + vn_base),
+                    (true, true) => write!(s, " {}/{}/{}", v as usize + base, c + vt_base, c + vn_base),
+                };
+                c += 1;
             }
             s.push('\n');
         }
-        base += o.mesh.num_verts();
+        base += m.num_verts();
+        if uv {
+            vt_base += m.corners.len();
+        }
+        if normals.is_some() {
+            vn_base += m.corners.len();
+        }
     }
     s
 }
@@ -123,16 +153,25 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut meshes, mut nodes, mut materials) = (vec![], vec![], vec![], vec![], vec![]);
     for o in objects {
-        let (tris, src) = o.mesh.triangulate();
+        let (tris, cor, src) = o.mesh.triangulate_corners();
         if tris.is_empty() {
             continue;
         }
+        let smooth = o.shade.map(|a| o.mesh.corner_normals(a));
+        let has_uv = o.mesh.has_uvs();
         let mut pos: Vec<f32> = Vec::with_capacity(tris.len() * 9);
         let mut nrm: Vec<f32> = Vec::with_capacity(tris.len() * 9);
+        let mut tex: Vec<f32> = Vec::new();
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for (t, &f) in tris.iter().zip(&src) {
-            let n = conv(o.mesh.face_normal(f as usize), y_up);
-            for &v in t {
+        for ((t, co), &f) in tris.iter().zip(&cor).zip(&src) {
+            let flat = conv(o.mesh.face_normal(f as usize), y_up);
+            for (&v, &c) in t.iter().zip(co) {
+                let n = smooth.as_ref().map_or(flat, |s| conv(s[c as usize], y_up));
+                if has_uv {
+                    // glTF puts the texture origin at the top left.
+                    let u = o.mesh.uvs[c as usize];
+                    tex.extend_from_slice(&[u[0], 1.0 - u[1]]);
+                }
                 let p = conv(o.mesh.positions[v as usize], y_up);
                 let a = [p.x as f32, p.y as f32, p.z as f32];
                 for k in 0..3 {
@@ -156,13 +195,19 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
         let nv = push(&nrm, &mut bin);
         accessors.push(serde_json::json!({"bufferView": pv, "componentType": 5126, "count": count, "type": "VEC3", "min": lo, "max": hi}));
         accessors.push(serde_json::json!({"bufferView": nv, "componentType": 5126, "count": count, "type": "VEC3"}));
+        let mut attributes = serde_json::json!({"POSITION": accessors.len() - 2, "NORMAL": accessors.len() - 1});
+        if has_uv {
+            let tv = push(&tex, &mut bin);
+            accessors.push(serde_json::json!({"bufferView": tv, "componentType": 5126, "count": count, "type": "VEC2"}));
+            attributes["TEXCOORD_0"] = serde_json::json!(accessors.len() - 1);
+        }
         materials.push(serde_json::json!({
             "name": o.name,
             "pbrMetallicRoughness": {"baseColorFactor": [o.color[0], o.color[1], o.color[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7}
         }));
         meshes.push(serde_json::json!({
             "name": o.name,
-            "primitives": [{"attributes": {"POSITION": accessors.len() - 2, "NORMAL": accessors.len() - 1}, "material": materials.len() - 1, "mode": 4}]
+            "primitives": [{"attributes": attributes, "material": materials.len() - 1, "mode": 4}]
         }));
         nodes.push(serde_json::json!({"name": o.name, "mesh": meshes.len() - 1}));
     }
@@ -231,7 +276,10 @@ pub fn import(data: &[u8], format: &str, y_up: bool) -> Result<Vec<Imported>, St
 fn import_obj(data: &[u8]) -> Result<Vec<Imported>, String> {
     let text = String::from_utf8_lossy(data);
     let mut verts: Vec<V3> = Vec::new();
+    let mut texs: Vec<[f32; 2]> = Vec::new();
+    // Per group: faces, and per face the texture index of each corner (when every corner has one).
     let mut groups: Vec<(Option<String>, Vec<Vec<u32>>)> = vec![(None, Vec::new())];
+    let mut group_uvs: Vec<Vec<Option<Vec<[f32; 2]>>>> = vec![Vec::new()];
     for (ln, line) in text.lines().enumerate() {
         let mut it = line.split_whitespace();
         match it.next() {
@@ -242,10 +290,21 @@ fn import_obj(data: &[u8]) -> Result<Vec<Imported>, String> {
                 }
                 verts.push(V3::new(c[0], c[1], c[2]));
             }
+            Some("vt") => {
+                let c: Vec<f32> = it.take(2).filter_map(|t| t.parse().ok()).collect();
+                texs.push([c.first().copied().unwrap_or(0.0), c.get(1).copied().unwrap_or(0.0)]);
+            }
             Some("f") => {
                 let mut f = Vec::new();
+                let mut fuv: Option<Vec<[f32; 2]>> = Some(Vec::new());
                 for tok in it {
-                    let idx: i64 = tok.split('/').next().unwrap_or("").parse().map_err(|_| format!("OBJ line {}: bad face index '{tok}'", ln + 1))?;
+                    let mut parts = tok.split('/');
+                    let idx: i64 = parts.next().unwrap_or("").parse().map_err(|_| format!("OBJ line {}: bad face index '{tok}'", ln + 1))?;
+                    let t = parts.next().and_then(|t| t.parse::<i64>().ok()).map(|t| if t < 0 { texs.len() as i64 + t } else { t - 1 }).filter(|t| *t >= 0 && (*t as usize) < texs.len());
+                    match (t, &mut fuv) {
+                        (Some(t), Some(l)) => l.push(texs[t as usize]),
+                        _ => fuv = None,
+                    }
                     let v = if idx < 0 { verts.len() as i64 + idx } else { idx - 1 };
                     if v < 0 || v as usize >= verts.len() {
                         return Err(format!("OBJ line {}: face index {idx} is out of range", ln + 1));
@@ -254,21 +313,28 @@ fn import_obj(data: &[u8]) -> Result<Vec<Imported>, String> {
                 }
                 if f.len() >= 3 {
                     groups.last_mut().unwrap().1.push(f);
+                    group_uvs.last_mut().unwrap().push(fuv);
                 }
             }
             Some("o") => {
                 let name = line[1..].trim().to_string();
                 groups.push((Some(name), Vec::new()));
+                group_uvs.push(Vec::new());
             }
             _ => {}
         }
     }
     Ok(groups
         .into_iter()
-        .filter(|g| !g.1.is_empty())
-        .map(|(name, faces)| {
+        .zip(group_uvs)
+        .filter(|(g, _)| !g.1.is_empty())
+        .map(|((name, faces), uvs)| {
             let mut mesh = Mesh::from_faces(verts.clone(), &faces);
+            if uvs.iter().all(|u| u.is_some()) {
+                mesh.uvs = uvs.into_iter().flatten().flatten().collect();
+            }
             mesh.compact();
+            mesh.sanitize();
             Imported { name, mesh }
         })
         .collect())

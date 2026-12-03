@@ -1,0 +1,353 @@
+//! Tests for the agent-loop features: face names, shading, UVs, optimisation, sections,
+//! specs, checkpoints, variants, recipes, reference images and guidance.
+use kiln::session::Session;
+use serde_json::{json, Value};
+
+fn session(tag: &str) -> Session {
+    let dir = std::env::temp_dir().join(format!("kiln_agent_{}_{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Session::new(dir)
+}
+
+fn run(s: &mut Session, op: Value) -> Value {
+    match s.exec(&op) {
+        Ok(v) => v,
+        Err(e) => panic!("{op} failed: {} ({:?})", e.message, e.hint),
+    }
+}
+
+fn fail(s: &mut Session, op: Value) -> String {
+    match s.exec(&op) {
+        Ok(v) => panic!("{op} should have failed, got {v}"),
+        Err(e) => e.code.to_string(),
+    }
+}
+
+fn clean(s: &mut Session, name: &str) -> Value {
+    let r = run(s, json!({"op": "inspect", "object": name}));
+    assert_eq!(r["verdict"], "clean", "{name} is not clean: {}", serde_json::to_string_pretty(&r["issues"]).unwrap());
+    r
+}
+
+fn names(s: &Session, object: &str) -> Vec<(String, usize)> {
+    s.mesh(object).unwrap().tag_counts()
+}
+
+fn count(s: &Session, object: &str, name: &str) -> usize {
+    names(s, object).into_iter().find(|n| n.0 == name).map_or(0, |n| n.1)
+}
+
+#[test]
+fn face_names_follow_edits() {
+    let mut s = session("names");
+    run(&mut s, json!({"op": "box", "name": "b", "size": [2, 1, 1], "anchor": "bottom"}));
+    assert_eq!(names(&s, "b").len(), 6);
+    // Select by name, and the name stays on the moved face.
+    let r = run(&mut s, json!({"op": "extrude", "object": "b", "faces": "top", "distance": 0.5}));
+    assert_eq!(r["result"]["size"][2], 1.5);
+    assert_eq!(count(&s, "b", "top"), 1);
+    let f = run(&mut s, json!({"op": "faces", "object": "b", "faces": {"tag": "top"}}));
+    assert_eq!(f["faces"][0]["center"][2], 1.5);
+    // A boolean names the faces its tool made, and keeps the rest.
+    run(&mut s, json!({"op": "cylinder", "name": "hole", "radius": 0.2, "height": 4, "segments": 16}));
+    run(&mut s, json!({"op": "boolean", "object": "b", "tool": "hole", "mode": "difference"}));
+    assert_eq!(count(&s, "b", "hole.side"), 16);
+    assert!(count(&s, "b", "top") >= 1 && count(&s, "b", "left") == 1);
+    let f = run(&mut s, json!({"op": "faces", "object": "b", "faces": "hole.*"}));
+    assert_eq!(f["matched"], 16);
+    // Topology edits that rebuild the mesh keep the names.
+    run(&mut s, json!({"op": "triangulate", "object": "b"}));
+    assert_eq!(count(&s, "b", "hole.side"), 32);
+    assert_eq!(count(&s, "b", "left"), 2);
+    run(&mut s, json!({"op": "subdivide", "object": "b", "smooth": false}));
+    assert!(count(&s, "b", "left") > 2);
+    // Custom names, and helpful failures.
+    run(&mut s, json!({"op": "name_faces", "object": "b", "faces": {"side": "-z"}, "name": "underside"}));
+    assert!(count(&s, "b", "underside") > 0 && count(&s, "b", "bottom") == 0);
+    assert_eq!(fail(&mut s, json!({"op": "faces", "object": "b", "faces": "lid"})), "E_SELECTION");
+    // Highlight and colour-by-name renders.
+    let r = run(&mut s, json!({"op": "render", "object": "b", "highlight": "hole.*", "views": ["iso"], "size": 96}));
+    assert_eq!(r["highlighted_faces"], count(&s, "b", "hole.side"));
+    let r = run(&mut s, json!({"op": "render", "object": "b", "color_by": "names", "views": ["iso"], "size": 96}));
+    assert!(r["face_name_colors"].as_array().unwrap().len() >= 6);
+}
+
+#[test]
+fn shading_and_uvs() {
+    let mut s = session("uv");
+    run(&mut s, json!({"op": "cylinder", "name": "c", "radius": 0.5, "height": 1, "segments": 24}));
+    run(&mut s, json!({"op": "shade", "object": "c", "angle": 40}));
+    for (method, max_islands) in [("smart", 12), ("box", 6), ("cylinder", 30), ("sphere", 30), ("planar", 30)] {
+        let r = run(&mut s, json!({"op": "unwrap", "object": "c", "method": method}));
+        let uv = &r["uv"];
+        assert_eq!(uv["has_uvs"], true, "{method}");
+        assert!(uv["islands"].as_u64().unwrap() <= max_islands, "{method}: {uv}");
+        assert!(uv["coverage"].as_f64().unwrap() > 0.05, "{method}: {uv}");
+        if method == "smart" || method == "box" {
+            assert_eq!(uv["inside_unit_square"], true, "{method}");
+            assert!(uv["area_distortion_max"].as_f64().unwrap() < 2.0, "{method}: packed islands share one scale: {uv}");
+        }
+    }
+    run(&mut s, json!({"op": "unwrap", "object": "c", "method": "smart"}));
+    for mode in ["uv", "normals", "depth", "silhouette"] {
+        run(&mut s, json!({"op": "render", "object": "c", "mode": mode, "views": ["iso"], "size": 96}));
+    }
+    run(&mut s, json!({"op": "uv_layout", "object": "c", "size": 128}));
+    // GLB carries UVs; OBJ carries UVs and smooth normals and reads the UVs back.
+    let r = run(&mut s, json!({"op": "export", "path": "c.glb"}));
+    let glb = std::fs::read(r["path"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(&glb).contains("TEXCOORD_0"));
+    let r = run(&mut s, json!({"op": "export", "path": "c.obj"}));
+    let obj = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(obj.contains("\nvt ") && obj.contains("\nvn "));
+    let r = run(&mut s, json!({"op": "import", "path": "c.obj", "name": "back"}));
+    assert_eq!(r["objects"][0]["result"]["uvs"], true);
+    // Topology edits drop UVs and say so.
+    let r = run(&mut s, json!({"op": "extrude", "object": "c", "faces": "top", "distance": 0.2}));
+    assert!(r["hints"][0].as_str().unwrap().contains("lost its UVs"), "{r}");
+    assert!(!s.mesh("c").unwrap().has_uvs());
+    assert_eq!(fail(&mut s, json!({"op": "uv_layout", "object": "c"})), "E_GEOMETRY");
+}
+
+#[test]
+fn optimizers() {
+    let mut s = session("opt");
+    run(&mut s, json!({"op": "icosphere", "name": "s", "radius": 1, "subdivisions": 4}));
+    let before = s.mesh("s").unwrap().num_triangles();
+    // Report only: nothing changes.
+    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "apply": "none"}));
+    assert_eq!(s.mesh("s").unwrap().num_triangles(), before);
+    assert_eq!(r["candidates"].as_array().unwrap().len(), 4);
+    assert_eq!(r["best"], "collapse");
+    // Apply the best: on target, still a clean solid, close to the original.
+    run(&mut s, json!({"op": "checkpoint", "name": "full"}));
+    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25}));
+    assert_eq!(r["applied"], "collapse");
+    let after = s.mesh("s").unwrap().num_triangles();
+    assert!(after <= before / 4 + 8, "{after}");
+    clean(&mut s, "s");
+    let c = run(&mut s, json!({"op": "compare", "object": "s", "checkpoint": "full"}));
+    assert!(c["max_deviation_percent_of_size"].as_f64().unwrap() < 1.0, "{c}");
+    // One undo takes the optimisation back.
+    run(&mut s, json!({"op": "undo"}));
+    assert_eq!(s.mesh("s").unwrap().num_triangles(), before);
+    let c = run(&mut s, json!({"op": "compare", "object": "s", "checkpoint": "full"}));
+    assert_eq!(c["verdict"], "same surface");
+    // Voxel remesh fuses overlapping shells into one clean closed skin.
+    run(&mut s, json!({"op": "icosphere", "name": "t", "radius": 0.7, "subdivisions": 3, "at": [0.9, 0, 0.2]}));
+    run(&mut s, json!({"op": "join", "objects": ["s", "t"], "name": "blob"}));
+    for res in [16, 40] {
+        run(&mut s, json!({"op": "remesh", "object": "blob", "resolution": res}));
+        let r = clean(&mut s, "blob");
+        assert_eq!(r["counts"]["components"], 1);
+        assert_eq!(r["topology"]["watertight"], true);
+        run(&mut s, json!({"op": "undo"}));
+    }
+    // Triangles pair back into quads.
+    run(&mut s, json!({"op": "box", "name": "q", "segments": 4}));
+    run(&mut s, json!({"op": "triangulate", "object": "q"}));
+    let r = run(&mut s, json!({"op": "quads", "object": "q"}));
+    assert_eq!(r["triangles_left"], 0);
+    clean(&mut s, "q");
+    // Merging flat regions never leaves T-junctions next to faces it did not merge.
+    run(&mut s, json!({"op": "box", "name": "m", "segments": 6}));
+    run(&mut s, json!({"op": "extrude", "object": "m", "faces": [3], "distance": 0.2}));
+    run(&mut s, json!({"op": "merge_coplanar", "object": "m"}));
+    clean(&mut s, "m");
+    for method in ["planar", "cluster", "voxel"] {
+        run(&mut s, json!({"op": "icosphere", "name": "d", "radius": 1, "subdivisions": 4, "replace": true}));
+        let r = run(&mut s, json!({"op": "decimate", "object": "d", "ratio": 0.2, "method": method}));
+        assert_eq!(r["result"]["watertight"], true, "{method}: {r}");
+    }
+}
+
+#[test]
+fn sections_and_measurement() {
+    let mut s = session("section");
+    run(&mut s, json!({"op": "box", "name": "b", "size": [2, 1, 1]}));
+    run(&mut s, json!({"op": "cylinder", "name": "h", "radius": 0.3, "height": 3, "segments": 64}));
+    run(&mut s, json!({"op": "boolean", "object": "b", "tool": "h", "mode": "difference"}));
+    let r = run(&mut s, json!({"op": "section", "object": "b", "axis": "z", "at": 0.1, "size": 96}));
+    let o = &r["objects"][0];
+    assert!((o["area"].as_f64().unwrap() - (2.0 - std::f64::consts::PI * 0.09)).abs() < 2e-3, "{o}");
+    assert_eq!(o["outlines"], 2);
+    assert_eq!(o["width"], 2.0);
+    let r = run(&mut s, json!({"op": "section", "object": "b", "axis": "x", "at": 5, "render": false}));
+    assert_eq!(r["objects"][0]["cut"], false);
+    run(&mut s, json!({"op": "render", "object": "b", "section": {"axis": "y", "at": 0, "flip": true}, "dimensions": true, "size": 96}));
+    // Wall thickness and surface distance.
+    let r = run(&mut s, json!({"op": "inspect", "object": "b"}));
+    assert!((r["min_wall_thickness"]["value"].as_f64().unwrap() - 0.2).abs() < 0.02, "{}", r["min_wall_thickness"]);
+    run(&mut s, json!({"op": "sphere", "name": "ball", "radius": 0.5, "at": [3, 0, 0]}));
+    let r = run(&mut s, json!({"op": "measure", "object": "ball", "to": "b"}));
+    assert!((r["surface_distance"]["value"].as_f64().unwrap() - 1.5).abs() < 0.01, "{r}");
+}
+
+#[test]
+fn specs_hints_and_review() {
+    let mut s = session("spec");
+    run(&mut s, json!({"op": "box", "name": "part", "size": [2, 1, 1], "anchor": "bottom"}));
+    let r = run(&mut s, json!({"op": "spec", "object": "part", "size": {"x": 3, "z": [0.9, 1.1]}, "watertight": true, "single_shell": true, "max_triangles": 100, "on_ground": true, "min_thickness": 0.5}));
+    assert_eq!(r["failing"], 1);
+    // Every later result reports the score.
+    let r = run(&mut s, json!({"op": "transform", "object": "part", "scale": [1.5, 1, 1], "pivot": "bottom"}));
+    assert_eq!(r["spec"]["passing"], r["spec"]["of"]);
+    assert_eq!(run(&mut s, json!({"op": "check"}))["verdict"], "pass");
+    // A step that breaks something says so.
+    let r = run(&mut s, json!({"op": "delete_faces", "object": "part", "faces": "top"}));
+    assert!(r["hints"][0].as_str().unwrap().contains("open_boundary"), "{r}");
+    assert_eq!(r["spec"]["failing"].as_array().unwrap().len(), 1);
+    assert_eq!(run(&mut s, json!({"op": "check"}))["verdict"], "fail");
+    run(&mut s, json!({"op": "undo"}));
+    // Review finds a floating part and reports ready once it is attached.
+    run(&mut s, json!({"op": "box", "name": "lid", "size": [1, 1, 0.1], "at": [0, 0, 5]}));
+    let r = run(&mut s, json!({"op": "review"}));
+    assert!(r["findings"].as_array().unwrap().iter().any(|f| f["object"] == "lid" && f["message"].as_str().unwrap().contains("floats")), "{r}");
+    run(&mut s, json!({"op": "align", "object": "lid", "to": "part", "x": "center", "y": "center", "z": "outside_max"}));
+    assert_eq!(run(&mut s, json!({"op": "review"}))["verdict"], "ready");
+    // Playbooks.
+    let g = run(&mut s, json!({"op": "guide"}));
+    for t in g["topics"].as_array().unwrap() {
+        let p = run(&mut s, json!({"op": "guide", "topic": t["topic"]}));
+        assert!(p["steps"].as_array().unwrap().len() >= 4);
+    }
+    assert_eq!(fail(&mut s, json!({"op": "guide", "topic": "printible"})), "E_PARAM");
+}
+
+#[test]
+fn checkpoints_and_projects() {
+    let mut s = session("ckpt");
+    run(&mut s, json!({"op": "box", "name": "b"}));
+    run(&mut s, json!({"op": "shade", "object": "b", "angle": 45}));
+    run(&mut s, json!({"op": "unwrap", "object": "b", "method": "box"}));
+    run(&mut s, json!({"op": "spec", "object": "b", "watertight": true}));
+    run(&mut s, json!({"op": "checkpoint", "name": "good"}));
+    run(&mut s, json!({"op": "delete", "object": "b"}));
+    run(&mut s, json!({"op": "sphere", "name": "other"}));
+    run(&mut s, json!({"op": "restore", "name": "good"}));
+    assert_eq!(s.scene.names(), vec!["b"]);
+    run(&mut s, json!({"op": "undo"}));
+    assert_eq!(s.scene.names(), vec!["other"]);
+    run(&mut s, json!({"op": "restore", "name": "good"}));
+    assert_eq!(fail(&mut s, json!({"op": "restore", "name": "nope"})), "E_NOT_FOUND");
+    // Everything survives a save and load.
+    let project = s.to_project();
+    let mut t = session("ckpt2");
+    t.load_project(&project).unwrap();
+    let m = t.mesh("b").unwrap();
+    assert!(m.has_uvs() && m.tag_counts().len() == 6);
+    assert_eq!(t.scene.objects[0].1.shade, Some(45.0));
+    assert_eq!(t.scene.specs.len(), 1);
+    assert_eq!(t.checkpoints.len(), 1);
+    // And the log replays, checkpoints included.
+    let log = s.log.clone();
+    let mut u = session("ckpt3");
+    u.replay(&log).unwrap();
+    assert_eq!(u.scene.names(), vec!["b"]);
+    assert!(u.mesh("b").unwrap().has_uvs());
+}
+
+#[test]
+fn variants_and_recipes() {
+    let mut s = session("var");
+    run(&mut s, json!({"op": "box", "name": "base", "size": [2, 2, 0.2]}));
+    let log = s.log.len();
+    let r = run(&mut s, json!({"op": "variants", "size": 96, "vary": {"r": [0.2, 0.4, 0.6], "h": [1, 2, 3]},
+        "ops": [{"op": "cylinder", "name": "post", "radius": "$r", "height": "=h/2", "anchor": "bottom"}, {"op": "taper", "object": "post", "factor": 0.5}]}));
+    let v = r["variants"].as_array().unwrap();
+    assert_eq!(v.len(), 3);
+    assert_eq!(v[2]["result"]["size"][2], 1.5);
+    assert_eq!(s.scene.names(), vec!["base"], "variants must leave the scene alone");
+    assert_eq!(s.log.len(), log);
+    // A failing variant is reported, not fatal; keep applies one.
+    let r = run(&mut s, json!({"op": "variants", "size": 96, "vary": {"r": [0.3, -1]}, "keep": 1,
+        "ops": [{"op": "sphere", "name": "ball", "radius": "$r"}]}));
+    assert_eq!(r["variants"][1]["ok"], false);
+    assert_eq!(s.scene.names(), vec!["base", "ball"]);
+    let r = run(&mut s, json!({"op": "variants", "size": 96, "combine": true, "vary": {"a": [1, 2], "b": [1, 2, 3]}, "ops": [{"op": "box", "name": "v", "size": ["$a", "$b", 1]}]}));
+    assert_eq!(r["variants"].as_array().unwrap().len(), 6);
+
+    // Recipes: saved only if they work, run with arguments, all or nothing.
+    let ops = json!([
+        {"op": "cylinder", "name": "$name", "radius": "$r", "height": "$h", "anchor": "bottom"},
+        {"op": "sphere", "name": "${name}_cap", "radius": "=r*1.5", "at": [0, 0, "$h"]},
+        {"op": "boolean", "object": "$name", "tool": "${name}_cap", "mode": "union"}
+    ]);
+    run(&mut s, json!({"op": "recipe_save", "name": "post", "params": {"name": "post", "h": 2, "r": 0.1}, "ops": ops}));
+    assert_eq!(s.scene.names(), vec!["base", "ball"]);
+    let before = s.log.len();
+    let r = run(&mut s, json!({"op": "recipe", "name": "post", "args": {"name": "gate", "h": 3}}));
+    assert_eq!(r["steps"], 3);
+    assert_eq!(s.log.len(), before + 3, "recipe steps are logged individually");
+    let m = run(&mut s, json!({"op": "measure", "object": "gate"}));
+    assert!((m["size"][2].as_f64().unwrap() - 3.15).abs() < 1e-6);
+    assert_eq!(fail(&mut s, json!({"op": "recipe", "name": "post", "args": {"name": "gate"}})), "E_RECIPE");
+    assert_eq!(s.log.len(), before + 3);
+    assert_eq!(fail(&mut s, json!({"op": "recipe", "name": "post", "args": {"height": 3}})), "E_UNKNOWN_PARAM");
+    assert_eq!(fail(&mut s, json!({"op": "recipe_save", "name": "bad", "ops": [{"op": "box", "size": "=nope*2"}]})), "E_RECIPE");
+    assert_eq!(run(&mut s, json!({"op": "recipes"}))["recipes"].as_array().unwrap().len(), 1);
+    let vars = json!({"w": 2, "n": 3});
+    assert_eq!(kiln::guide::eval("max(w, n) ^ 2 - (1 + w) * -n / 3", vars.as_object().unwrap()).unwrap(), 12.0);
+}
+
+#[test]
+fn reference_images() {
+    let mut s = session("ref");
+    let shot = |s: &mut Session, object: &str, view: &str, path: &str| {
+        run(s, json!({"op": "render", "object": object, "mode": "silhouette", "views": [view], "labels": false, "axes": false, "size": 360, "path": path}));
+    };
+    run(&mut s, json!({"op": "lathe", "name": "vase", "profile": [[0, 0], [0.5, 0], [0.7, 0.8], [0.3, 1.6], [0.4, 1.8]], "segments": 64}));
+    shot(&mut s, "vase", "front", "vase.png");
+    let vol = clean(&mut s, "vase")["volume"].as_f64().unwrap();
+    // Measure the picture.
+    let r = run(&mut s, json!({"op": "reference_info", "image": "vase.png"}));
+    assert!((r["width_to_height"].as_f64().unwrap() - 1.4 / 1.8).abs() < 0.01, "{r}");
+    assert!(r["left_right_symmetry"].as_f64().unwrap() > 0.98);
+    // Trace it back into a lathe: same shape as the original.
+    let r = run(&mut s, json!({"op": "trace", "image": "vase.png", "mode": "lathe", "height": 1.8, "name": "copy", "segments": 64}));
+    assert!(r["profile_points"].as_u64().unwrap() <= 8, "{r}");
+    let v2 = clean(&mut s, "copy")["volume"].as_f64().unwrap();
+    assert!((v2 / vol - 1.0).abs() < 0.02, "{v2} vs {vol}");
+    // The copy matches the picture; a plain cylinder does not, and the report says where.
+    let r = run(&mut s, json!({"op": "reference", "image": "vase.png", "object": "copy"}));
+    assert!(r["match"].as_f64().unwrap() > 0.98, "{r}");
+    run(&mut s, json!({"op": "cylinder", "name": "cyl", "radius": 0.5, "height": 1.8}));
+    let r = run(&mut s, json!({"op": "reference", "image": "vase.png", "object": "cyl"}));
+    assert!(r["match"].as_f64().unwrap() < 0.9, "{r}");
+    assert!(r["biggest_differences"][0].as_str().unwrap().contains("too narrow"), "{r}");
+    // The match can be an acceptance check.
+    let r = run(&mut s, json!({"op": "spec", "object": "cyl", "matches_reference": {"image": "vase.png", "min": 0.95}}));
+    assert_eq!(r["failing"], 1);
+    let r = run(&mut s, json!({"op": "spec", "object": "copy", "matches_reference": {"image": "vase.png", "min": 0.95}}));
+    assert_eq!(r["failing"], 0);
+    // Trace an outline as an upright prism.
+    run(&mut s, json!({"op": "prism", "name": "ell", "points": [[0, 0], [2, 0], [2, 0.5], [0.5, 0.5], [0.5, 1.5], [0, 1.5]], "height": 0.4, "rotate": [90, 0, 0]}));
+    shot(&mut s, "ell", "front", "ell.png");
+    let r = run(&mut s, json!({"op": "trace", "image": "ell.png", "height": 1.5, "depth": 0.4, "name": "ell2"}));
+    assert_eq!(r["outline_points"], 6, "{r}");
+    let v = clean(&mut s, "ell2")["volume"].as_f64().unwrap();
+    assert!((v / (1.5 * 0.4) - 1.0).abs() < 0.02, "{v}");
+    assert!(run(&mut s, json!({"op": "reference", "image": "ell.png", "object": "ell2"}))["match"].as_f64().unwrap() > 0.98);
+    // Carve a solid from three views of a stepped block.
+    run(&mut s, json!({"op": "box", "name": "car", "size": [1, 2.2, 0.5], "anchor": "bottom"}));
+    run(&mut s, json!({"op": "box", "name": "cab", "size": [0.8, 1, 0.4], "at": [0, 0.1, 0.65]}));
+    run(&mut s, json!({"op": "boolean", "object": "car", "tool": "cab", "mode": "union"}));
+    let want = clean(&mut s, "car")["volume"].as_f64().unwrap();
+    for v in ["front", "right", "top"] {
+        shot(&mut s, "car", v, &format!("car_{v}.png"));
+    }
+    let r = run(&mut s, json!({"op": "carve", "front": "car_front.png", "right": "car_right.png", "top": "car_top.png", "height": 0.85, "name": "hull", "resolution": 72}));
+    let size = r["result"]["size"].as_array().unwrap();
+    for (i, w) in [1.0, 2.2, 0.85].iter().enumerate() {
+        assert!((size[i].as_f64().unwrap() - w).abs() < 0.03, "axis {i}: {size:?}");
+    }
+    let got = clean(&mut s, "hull")["volume"].as_f64().unwrap();
+    assert!((got / want - 1.0).abs() < 0.05, "{got} vs {want}");
+    for v in ["front", "right", "top"] {
+        let r = run(&mut s, json!({"op": "reference", "image": format!("car_{v}.png"), "object": "hull", "view": v}));
+        assert!(r["match"].as_f64().unwrap() > 0.96, "{v}: {r}");
+    }
+    assert_eq!(fail(&mut s, json!({"op": "carve", "front": "car_front.png"})), "E_MISSING_PARAM");
+    assert_eq!(fail(&mut s, json!({"op": "trace", "image": "missing.png"})), "E_IO");
+}

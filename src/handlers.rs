@@ -7,7 +7,8 @@ use crate::boolean::{self, BoolOp};
 use crate::mesh::{Mesh, V3};
 use crate::ops as mo;
 use crate::primitives as prim;
-use crate::render::{self, RenderObject, RenderOpts, View};
+use crate::handlers2 as h2;
+use crate::render::{self, Mode, RenderObject, RenderOpts, View};
 use crate::select::select_faces;
 use crate::session::{opt, req, Args, KilnError, OpDef, Session, CREATE_PARAMS, P, R};
 use glam::{DMat4, DQuat, EulerRot};
@@ -15,11 +16,11 @@ use serde_json::{json, Value};
 
 const MAX_FACES: usize = 4_000_000;
 
-fn err(code: &'static str, msg: impl Into<String>) -> KilnError {
+pub(crate) fn err(code: &'static str, msg: impl Into<String>) -> KilnError {
     KilnError::new(code, msg)
 }
 
-fn guard(op: &str, faces: usize) -> Result<(), KilnError> {
+pub(crate) fn guard(op: &str, faces: usize) -> Result<(), KilnError> {
     if faces > MAX_FACES {
         return Err(err("E_TOO_BIG", format!("{op} would produce about {faces} faces; the limit is {MAX_FACES}")).hint("lower the segment, level or count parameters"));
     }
@@ -30,7 +31,7 @@ fn rot_matrix(deg: V3) -> DMat4 {
     DMat4::from_quat(DQuat::from_euler(EulerRot::ZYX, deg.z.to_radians(), deg.y.to_radians(), deg.x.to_radians()))
 }
 
-fn done(s: &Session, a: &Args, name: &str, extra: Value) -> R {
+pub(crate) fn done(s: &Session, a: &Args, name: &str, extra: Value) -> R {
     let mut v = json!({"op": a.op, "object": name});
     if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
         for (k, val) in e {
@@ -41,7 +42,7 @@ fn done(s: &Session, a: &Args, name: &str, extra: Value) -> R {
     Ok(v)
 }
 
-fn create(s: &mut Session, a: &Args, prefix: &str, mut mesh: Mesh) -> R {
+pub(crate) fn create(s: &mut Session, a: &Args, prefix: &str, mut mesh: Mesh) -> R {
     guard(a.op, mesh.num_faces())?;
     if let Some(r) = a.vec3("rotate")? {
         mesh.transform(&rot_matrix(r));
@@ -69,7 +70,7 @@ fn create(s: &mut Session, a: &Args, prefix: &str, mut mesh: Mesh) -> R {
 }
 
 /// Resolve the `faces` parameter. Fails loudly when nothing matches.
-fn faces(s: &Session, a: &Args, name: &str) -> Result<Vec<bool>, KilnError> {
+pub(crate) fn faces(s: &Session, a: &Args, name: &str) -> Result<Vec<bool>, KilnError> {
     let m = s.mesh(name)?;
     let q = a.get("faces").cloned().unwrap_or(json!("all"));
     let sel = select_faces(m, &q).map_err(|e| err("E_SELECTION", format!("{}: {e}", a.op)))?;
@@ -80,7 +81,7 @@ fn faces(s: &Session, a: &Args, name: &str) -> Result<Vec<bool>, KilnError> {
     Ok(sel)
 }
 
-fn direction_histogram(m: &Mesh) -> String {
+pub(crate) fn direction_histogram(m: &Mesh) -> String {
     let dirs = [("+x", V3::X), ("-x", -V3::X), ("+y", V3::Y), ("-y", -V3::Y), ("+z", V3::Z), ("-z", -V3::Z)];
     let mut counts = [0usize; 7];
     for f in 0..m.num_faces() {
@@ -97,11 +98,54 @@ fn direction_histogram(m: &Mesh) -> String {
     parts.join(", ")
 }
 
-fn object_name<'a>(a: &Args<'a>) -> Result<&'a str, KilnError> {
+pub(crate) fn object_name<'a>(a: &Args<'a>) -> Result<&'a str, KilnError> {
     a.str_req("object")
 }
 
 // ------------------------------------------------------------------ create
+
+/// Name the faces of a fresh primitive by where they point, so agents can say "top"
+/// instead of working out ids. `sides` names the six directions separately (boxes).
+fn name_by_direction(m: &mut Mesh, sides: bool) {
+    let nf = m.num_faces();
+    let mut tags = vec![0u32; nf];
+    for f in 0..nf {
+        let n = m.face_normal(f);
+        let name = if n.z > 0.99 {
+            "top"
+        } else if n.z < -0.99 {
+            "bottom"
+        } else if !sides {
+            "side"
+        } else if n.x > 0.99 {
+            "right"
+        } else if n.x < -0.99 {
+            "left"
+        } else if n.y > 0.99 {
+            "back"
+        } else if n.y < -0.99 {
+            "front"
+        } else {
+            continue;
+        };
+        tags[f] = m.tag_id(name);
+    }
+    m.face_tag = tags;
+}
+
+/// Run an edit that keeps the existing faces first and in order, carrying their names over.
+fn keeping_names<T>(s: &mut Session, name: &str, f: impl FnOnce(&mut Mesh) -> T) -> Result<T, KilnError> {
+    let m = s.mesh_mut(name)?;
+    let nf = m.num_faces();
+    let (tags, names) = (std::mem::take(&mut m.face_tag), std::mem::take(&mut m.tag_names));
+    let r = f(m);
+    if tags.len() == nf && m.num_faces() >= nf {
+        m.face_tag = tags;
+        m.face_tag.resize(m.num_faces(), 0);
+        m.tag_names = names;
+    }
+    Ok(r)
+}
 
 fn op_box(s: &mut Session, a: &Args) -> R {
     let size = a.vec3_or_scalar("size")?.unwrap_or(V3::ONE);
@@ -111,7 +155,9 @@ fn op_box(s: &mut Session, a: &Args) -> R {
     let seg = a.vec3_or_scalar("segments")?.unwrap_or(V3::ONE);
     let sg = [seg.x.max(1.0) as u32, seg.y.max(1.0) as u32, seg.z.max(1.0) as u32];
     guard("box", 2 * (sg[0] * sg[1] + sg[1] * sg[2] + sg[0] * sg[2]) as usize)?;
-    create(s, a, "box", prim::cuboid(size, sg))
+    let mut m = prim::cuboid(size, sg);
+    name_by_direction(&mut m, true);
+    create(s, a, "box", m)
 }
 fn op_plane(s: &mut Session, a: &Args) -> R {
     let size = a.get("size").map(|v| v.as_f64().map(|f| (f, f)).or_else(|| v.as_array().filter(|x| x.len() == 2).and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?)))));
@@ -134,7 +180,8 @@ fn op_icosphere(s: &mut Session, a: &Args) -> R {
 }
 fn op_cylinder(s: &mut Session, a: &Args) -> R {
     let r = a.pos("radius", 0.5)?;
-    let m = prim::frustum(r, r, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    let mut m = prim::frustum(r, r, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    name_by_direction(&mut m, false);
     create(s, a, "cylinder", m)
 }
 fn op_cone(s: &mut Session, a: &Args) -> R {
@@ -142,7 +189,8 @@ fn op_cone(s: &mut Session, a: &Args) -> R {
     if r1 < 0.0 || r2 < 0.0 || (r1 <= 0.0 && r2 <= 0.0) {
         return Err(err("E_PARAM", "cone: radius and top_radius must be non-negative and not both zero"));
     }
-    let m = prim::frustum(r1, r2, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    let mut m = prim::frustum(r1, r2, a.pos("height", 1.0)?, a.int_or("segments", 32)?.clamp(3, 2048), a.bool_or("caps", true)?);
+    name_by_direction(&mut m, false);
     create(s, a, "cone", m)
 }
 fn op_torus(s: &mut Session, a: &Args) -> R {
@@ -157,7 +205,7 @@ fn op_capsule(s: &mut Session, a: &Args) -> R {
     create(s, a, "capsule", m)
 }
 
-fn points2(a: &Args, key: &str) -> Result<Vec<(f64, f64)>, KilnError> {
+pub(crate) fn points2(a: &Args, key: &str) -> Result<Vec<(f64, f64)>, KilnError> {
     let bad = || err("E_PARAM", format!("{}: '{key}' must be a list of [a, b] number pairs", a.op));
     let list = a.get(key).and_then(|v| v.as_array()).ok_or_else(bad)?;
     list.iter().map(|p| p.as_array().filter(|x| x.len() == 2).and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?))).ok_or_else(bad)).collect()
@@ -193,7 +241,9 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
     if h == 0.0 {
         return Err(err("E_PARAM", "prism: height must not be 0"));
     }
-    create(s, a, "prism", prim::prism(&pts, h))
+    let mut m = prim::prism(&pts, h);
+    name_by_direction(&mut m, false);
+    create(s, a, "prism", m)
 }
 fn op_lathe(s: &mut Session, a: &Args) -> R {
     let pts = points2(a, "profile")?;
@@ -424,11 +474,11 @@ fn op_extrude(s: &mut Session, a: &Args) -> R {
         _ => return Err(err("E_MISSING_PARAM", "extrude: give a non-zero 'distance' (along normals) or 'offset' ([x, y, z])")),
     };
     let (individual, keep) = (a.bool_or("individual", false)?, a.bool_or("keep_original", false)?);
-    let r = mo::extrude(s.mesh_mut(name)?, &sel, dir, individual, keep);
+    let r = keeping_names(s, name, |m| mo::extrude(m, &sel, dir, individual, keep))?;
     done(s, a, name, json!({"moved_faces": cap_ids(&r.moved_faces), "side_faces": cap_ids(&r.side_faces)}))
 }
 
-fn cap_ids(ids: &[u32]) -> Value {
+pub(crate) fn cap_ids(ids: &[u32]) -> Value {
     if ids.len() <= 64 {
         json!(ids)
     } else {
@@ -440,7 +490,8 @@ fn op_inset(s: &mut Session, a: &Args) -> R {
     let name = object_name(a)?;
     let sel = faces(s, a, name)?;
     let t = a.pos("thickness", 0.0)?;
-    let rims = mo::inset(s.mesh_mut(name)?, &sel, t, a.num_or("depth", 0.0)?);
+    let depth = a.num_or("depth", 0.0)?;
+    let rims = keeping_names(s, name, |m| mo::inset(m, &sel, t, depth))?;
     let inner: Vec<u32> = sel.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i as u32).collect();
     done(s, a, name, json!({"inner_faces": cap_ids(&inner), "rim_faces": cap_ids(&rims)}))
 }
@@ -590,7 +641,7 @@ fn op_solidify(s: &mut Session, a: &Args) -> R {
     let name = object_name(a)?;
     let t = a.pos("thickness", 0.0)?;
     let off = a.num_or("offset", -1.0)?.clamp(-1.0, 1.0);
-    mo::solidify(s.mesh_mut(name)?, t, off);
+    keeping_names(s, name, |m| mo::solidify(m, t, off))?;
     done(s, a, name, json!({}))
 }
 
@@ -612,10 +663,18 @@ fn op_decimate(s: &mut Session, a: &Args) -> R {
     if target >= tris {
         return Err(err("E_NO_OP", format!("decimate: the object already has {tris} triangles, which is not more than the target {target}")));
     }
-    let m = mo::decimate(s.mesh(name)?, target.max(4));
-    let after = m.num_faces();
+    let method = a.str("method")?.unwrap_or("collapse");
+    let m = crate::remesh::run_method(s.mesh(name)?, method, target.max(4)).map_err(|e| err("E_PARAM", format!("decimate: {e}")))?;
+    if m.num_faces() == 0 {
+        return Err(err("E_GEOMETRY", format!("decimate: method '{method}' left nothing at this target")).hint("use a higher target, or the collapse method"));
+    }
+    let after = m.num_triangles();
     s.set_mesh(name, m)?;
-    done(s, a, name, json!({"triangles_before": tris, "triangles_after": after}))
+    let mut extra = json!({"method": method, "triangles_before": tris, "triangles_after": after});
+    if after as f64 > target as f64 * 1.15 {
+        extra["note"] = json!(format!("{method} stopped at {after} triangles, above the target {target}; it removes only what its rule allows. `optimize` compares all methods"));
+    }
+    done(s, a, name, extra)
 }
 
 fn op_displace(s: &mut Session, a: &Args) -> R {
@@ -736,8 +795,23 @@ fn op_scene(s: &mut Session, _a: &Args) -> R {
 
 fn op_inspect(s: &mut Session, a: &Args) -> R {
     if let Some(name) = a.str("object")? {
-        let mut v = s.report(name, true)?.to_json();
+        let rep = s.report(name, true)?;
+        let mut v = rep.to_json();
         v["object"] = json!(name);
+        let m = s.mesh(name)?;
+        if rep.watertight && m.num_faces() <= 400_000 {
+            let b = crate::bvh::Bvh::build(m);
+            if let Some((t, f, at)) = crate::bvh::min_thickness(m, &b, 20_000) {
+                v["min_wall_thickness"] = json!({"value": (t * 1e6).round() / 1e6, "face": f, "location": v3json(at), "note": "shortest distance straight through the solid from any face to the opposite surface"});
+            }
+        }
+        v["uv"] = crate::uv::stats(m);
+        let i = s.scene.index(name).unwrap();
+        v["shading"] = s.scene.objects[i].1.shade.map_or(json!("flat"), |a| json!({"smooth_angle": a}));
+        let tags = m.tag_counts();
+        if !tags.is_empty() {
+            v["face_names"] = json!(tags.iter().map(|(n, c)| json!({"name": n, "faces": c})).collect::<Vec<_>>());
+        }
         return Ok(v);
     }
     if s.scene.objects.is_empty() {
@@ -785,12 +859,19 @@ fn op_faces(s: &mut Session, a: &Args) -> R {
     let list: Vec<Value> = ids
         .iter()
         .take(limit)
-        .map(|&f| json!({"id": f, "center": v3json(m.face_centroid(f)), "normal": v3json(m.face_normal(f)), "area": (m.face_area(f) * 1e6).round() / 1e6, "sides": m.face(f).len()}))
+        .map(|&f| {
+            let mut v = json!({"id": f, "center": v3json(m.face_centroid(f)), "normal": v3json(m.face_normal(f)), "area": (m.face_area(f) * 1e6).round() / 1e6, "sides": m.face(f).len()});
+            if let Some(t) = m.face_tag.get(f).filter(|t| **t != 0) {
+                v["name"] = json!(m.tag_names[*t as usize - 1]);
+            }
+            v
+        })
         .collect();
     let area: f64 = ids.iter().map(|&f| m.face_area(f)).sum();
     Ok(json!({
         "object": name, "matched": ids.len(), "total_faces": m.num_faces(), "matched_area": (area * 1e6).round() / 1e6,
         "by_direction_all_faces": direction_histogram(m),
+        "face_names": m.tag_counts().iter().map(|(n, c)| json!({"name": n, "faces": c})).collect::<Vec<_>>(),
         "listed": list.len(), "faces": list,
     }))
 }
@@ -814,37 +895,103 @@ fn op_measure(s: &mut Session, a: &Args) -> R {
         v["bbox_gap"] = v3json(gap);
         v["bbox_overlap"] = v3json(overlap);
         v["bboxes_intersect"] = json!(gap == V3::ZERO);
-        if ma.num_verts() * mb.num_verts() <= 4_000_000 {
-            let mut best = f64::INFINITY;
-            for p in &ma.positions {
-                for q in &mb.positions {
-                    best = best.min((*p - *q).length_squared());
+        // Closest approach of the two surfaces, sampled from each side's vertices and surface.
+        let (ba, bb) = (crate::bvh::Bvh::build(ma), crate::bvh::Bvh::build(mb));
+        let mut best: Option<(f64, V3, V3)> = None;
+        let mut probe = |pts: Vec<V3>, b: &crate::bvh::Bvh, swap: bool| {
+            for p in pts {
+                if let Some(h) = b.closest(p) {
+                    if best.map_or(true, |x| h.dist < x.0) {
+                        best = Some(if swap { (h.dist, h.point, p) } else { (h.dist, p, h.point) });
+                    }
                 }
             }
-            v["closest_vertex_distance"] = json!((best.sqrt() * 1e6).round() / 1e6);
+        };
+        let sample = |m: &Mesh| -> Vec<V3> {
+            let mut pts = crate::bvh::surface_samples(m, 4000);
+            pts.extend(m.positions.iter().step_by((m.num_verts() / 20_000).max(1)).copied());
+            pts
+        };
+        probe(sample(ma), &bb, false);
+        probe(sample(mb), &ba, true);
+        if let Some((d, pa, pb)) = best {
+            v["surface_distance"] = json!({"value": (d * 1e6).round() / 1e6, "on_object": v3json(pa), "on_target": v3json(pb), "note": "closest approach of the two surfaces (sampled); 0 means they touch or cross"});
         }
     }
     Ok(v)
 }
 
-fn parse_views(a: &Args) -> Result<Vec<View>, KilnError> {
-    let Some(v) = a.get("views") else { return Ok(RenderOpts::default().views) };
+pub(crate) fn parse_views(a: &Args) -> Result<Option<Vec<View>>, KilnError> {
+    let Some(v) = a.get("views") else { return Ok(None) };
     let one = |x: &Value| -> Result<View, KilnError> {
         if let Some(s) = x.as_str() {
-            return View::parse(s).ok_or_else(|| err("E_PARAM", format!("render: unknown view '{s}'. Use front, back, left, right, top, bottom, iso, or {{\"azimuth\": deg, \"elevation\": deg}}")));
+            return View::parse(s).ok_or_else(|| err("E_PARAM", format!("{}: unknown view '{s}'. Use front, back, left, right, top, bottom, iso, or {{\"azimuth\": deg, \"elevation\": deg}}", a.op)));
         }
         match (x.get("azimuth").and_then(|v| v.as_f64()), x.get("elevation").and_then(|v| v.as_f64())) {
             (Some(az), el) => Ok(View::Custom { azimuth: az, elevation: el.unwrap_or(20.0) }),
-            _ => Err(err("E_PARAM", "render: a custom view needs {\"azimuth\": degrees, \"elevation\": degrees}")),
+            _ => Err(err("E_PARAM", format!("{}: a custom view needs {{\"azimuth\": degrees, \"elevation\": degrees}}", a.op))),
         }
     };
-    match v {
-        Value::String(s) if s == "turntable" => Ok((0..8).map(|i| View::Custom { azimuth: i as f64 * 45.0, elevation: 20.0 }).collect()),
-        Value::String(s) if s == "all" => Ok(vec![View::Front, View::Back, View::Left, View::Right, View::Top, View::Bottom]),
-        Value::Array(l) if !l.is_empty() && l.len() <= 16 => l.iter().map(one).collect(),
-        Value::Array(_) => Err(err("E_PARAM", "render: views must list between 1 and 16 views")),
-        other => Ok(vec![one(other)?]),
+    Ok(Some(match v {
+        Value::String(s) if s == "turntable" => (0..8).map(|i| View::Custom { azimuth: i as f64 * 45.0, elevation: 20.0 }).collect(),
+        Value::String(s) if s == "all" => vec![View::Front, View::Back, View::Left, View::Right, View::Top, View::Bottom],
+        Value::Array(l) if !l.is_empty() && l.len() <= 16 => l.iter().map(one).collect::<Result<_, _>>()?,
+        Value::Array(_) => return Err(err("E_PARAM", format!("{}: views must list between 1 and 16 views", a.op))),
+        other => vec![one(other)?],
+    }))
+}
+
+/// A cut plane from {"axis": "x", "at": 0, "flip": false} or {"normal": [..], "point": [..]}.
+/// Returns (point, normal); the side the normal points to is removed.
+pub(crate) fn parse_section(a: &Args, key: &str) -> Result<Option<(V3, V3)>, KilnError> {
+    let Some(v) = a.get(key) else { return Ok(None) };
+    let bad = || err("E_PARAM", format!("{}: {key} must be {{\"axis\": \"x\"|\"y\"|\"z\", \"at\": number, \"flip\": bool}} or {{\"normal\": [x,y,z], \"point\": [x,y,z]}}", a.op));
+    let o = v.as_object().ok_or_else(bad)?;
+    if o.keys().any(|k| !["axis", "at", "flip", "normal", "point"].contains(&k.as_str())) {
+        return Err(bad());
     }
+    let flip = o.get("flip").and_then(|f| f.as_bool()).unwrap_or(false);
+    let (point, normal) = if let Some(ax) = o.get("axis").and_then(|x| x.as_str()) {
+        let n = match ax {
+            "x" | "X" => V3::X,
+            "y" | "Y" => V3::Y,
+            "z" | "Z" => V3::Z,
+            _ => return Err(bad()),
+        };
+        (n * o.get("at").and_then(|x| x.as_f64()).unwrap_or(0.0), n)
+    } else {
+        let n = o.get("normal").and_then(crate::session::parse_vec3).map(|n| n.normalize_or_zero()).filter(|n| *n != V3::ZERO).ok_or_else(bad)?;
+        (o.get("point").and_then(crate::session::parse_vec3).unwrap_or(V3::ZERO), n)
+    };
+    Ok(Some((point, if flip { -normal } else { normal })))
+}
+
+/// The view that looks straight at a cut face.
+pub(crate) fn view_along(n: V3) -> View {
+    let pick = [(V3::X, View::Right), (-V3::X, View::Left), (V3::Y, View::Back), (-V3::Y, View::Front), (V3::Z, View::Top), (-V3::Z, View::Bottom)];
+    for (d, v) in pick {
+        if n.dot(d) > 0.9999 {
+            return v;
+        }
+    }
+    View::Custom { azimuth: n.x.atan2(-n.y).to_degrees(), elevation: n.z.clamp(-1.0, 1.0).asin().to_degrees() }
+}
+
+pub(crate) fn hex(c: [f32; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
+}
+
+pub(crate) fn write_png(s: &mut Session, a: &Args, img: &render::Image) -> Result<(String, usize), KilnError> {
+    let png = img.to_png().map_err(|e| err("E_IO", e))?;
+    let path = match a.str("path")? {
+        Some(p) => s.resolve(p),
+        None => s.next_render_path(),
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, &png).map_err(|e| err("E_IO", format!("{}: cannot write {}: {e}", a.op, path.display())))?;
+    Ok((path.to_string_lossy().to_string(), png.len()))
 }
 
 fn op_render(s: &mut Session, a: &Args) -> R {
@@ -852,24 +999,75 @@ fn op_render(s: &mut Session, a: &Args) -> R {
     if names.is_empty() {
         return Err(err("E_NOT_FOUND", "render: the scene is empty"));
     }
-    let mut opts = RenderOpts { views: parse_views(a)?, ..Default::default() };
+    let mut opts = RenderOpts::default();
+    opts.section = parse_section(a, "section")?;
+    opts.views = match (parse_views(a)?, opts.section) {
+        (Some(v), _) => v,
+        (None, Some((_, n))) => vec![view_along(n), View::Iso],
+        (None, None) => opts.views,
+    };
     opts.size = a.int_or("size", 512)?.clamp(64, 2048);
     opts.wireframe = a.bool_or("wireframe", false)?;
     opts.issues = a.bool_or("issues", true)?;
     opts.axes = a.bool_or("axes", true)?;
+    opts.dimensions = a.bool_or("dimensions", false)?;
+    opts.labels = a.bool_or("labels", true)?;
+    let mode_name = a.str("mode")?.unwrap_or("shaded");
+    opts.mode = Mode::parse(mode_name).ok_or_else(|| err("E_PARAM", format!("render: unknown mode '{mode_name}'. Use shaded, normals, depth, uv or silhouette")))?;
+    let color_by = a.str("color_by")?.unwrap_or("object");
+    if !["object", "names"].contains(&color_by) {
+        return Err(err("E_PARAM", "render: color_by must be \"object\" or \"names\""));
+    }
+    // Selection preview: paint the matched faces, grey out the rest.
+    let mut highlight: Option<(Vec<bool>, usize)> = None;
+    if a.has("highlight") {
+        if names.len() != 1 {
+            return Err(err("E_PARAM", "render: highlight needs exactly one object; pass \"object\""));
+        }
+        let m = s.mesh(&names[0])?;
+        let q = a.get("highlight").unwrap();
+        let sel = select_faces(m, q).map_err(|e| err("E_SELECTION", format!("render: {e}")))?;
+        let n = sel.iter().filter(|b| **b).count();
+        highlight = Some((sel, n));
+    }
     let mut reports = Vec::new();
     for n in &names {
         let m = s.mesh(n)?;
         reports.push(if opts.issues { Some(analysis::analyze(m, &analysis::Options { self_intersections: m.num_triangles() <= 30_000, max_samples: 0 })) } else { None });
     }
     let mut objs = Vec::new();
+    let mut legend_names: Vec<Value> = Vec::new();
+    let mut no_uv: Vec<&String> = Vec::new();
     for (n, r) in names.iter().zip(&reports) {
         let i = s.scene.index(n).unwrap();
+        let o = &s.scene.objects[i].1;
+        let m = &o.mesh;
+        let mut face_colors = None;
+        if let Some((sel, _)) = &highlight {
+            face_colors = Some(sel.iter().map(|b| if *b { [1.0, 0.60, 0.08] } else { [0.74, 0.76, 0.80] }).collect());
+        } else if color_by == "names" {
+            let tagged = m.face_tag.len() == m.num_faces();
+            face_colors = Some((0..m.num_faces()).map(|f| match if tagged { m.face_tag[f] } else { 0 } {
+                0 => [0.78, 0.78, 0.80],
+                t => h2::NAME_COLORS[(t as usize - 1) % h2::NAME_COLORS.len()],
+            }).collect());
+            for (ti, (tn, c)) in m.tag_names.iter().zip(m.tag_counts().iter().map(|x| x.1).chain(std::iter::repeat(0))).enumerate() {
+                let _ = c;
+                if m.face_tag.contains(&(ti as u32 + 1)) {
+                    legend_names.push(json!({"object": n, "name": tn, "color": hex(h2::NAME_COLORS[ti % h2::NAME_COLORS.len()])}));
+                }
+            }
+        }
+        if opts.mode == Mode::Uv && !m.has_uvs() {
+            no_uv.push(n);
+        }
         objs.push(RenderObject {
-            mesh: &s.scene.objects[i].1.mesh,
+            mesh: m,
             color: s.scene.color_of(i),
             flagged_edges: r.as_ref().map(|r| r.flagged_edges.as_slice()).unwrap_or(&[]),
             flagged_faces: r.as_ref().map(|r| r.flagged_faces.as_slice()).unwrap_or(&[]),
+            shade: o.shade,
+            face_colors,
         });
     }
     let mut bounds: Option<(V3, V3)> = None;
@@ -880,27 +1078,43 @@ fn op_render(s: &mut Session, a: &Args) -> R {
     }
     if let Some((lo, hi)) = bounds {
         let d = hi - lo;
-        opts.caption = Some(format!("SIZE X {:.3}  Y {:.3}  Z {:.3}", d.x, d.y, d.z));
+        if opts.labels {
+            opts.caption = Some(format!("SIZE X {:.3}  Y {:.3}  Z {:.3}", d.x, d.y, d.z));
+        }
     }
     let img = render::render(&objs, &opts);
-    let png = img.to_png().map_err(|e| err("E_IO", e))?;
     let labels: Vec<String> = opts.views.iter().map(|v| v.label().to_lowercase()).collect();
     drop(objs);
-    let path = match a.str("path")? {
-        Some(p) => s.resolve(p),
-        None => s.next_render_path(),
-    };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    std::fs::write(&path, &png).map_err(|e| err("E_IO", format!("render: cannot write {}: {e}", path.display())))?;
+    let (path, bytes) = write_png(s, a, &img)?;
     let flagged: usize = reports.iter().flatten().map(|r| r.flagged_edges.len() + r.flagged_faces.len()).sum();
-    Ok(json!({
-        "op": "render", "path": path.to_string_lossy(), "width": img.width, "height": img.height,
-        "views": labels, "objects": names, "bytes": png.len(),
-        "legend": "views are orthographic and share one scale, in reading order. Magenta faces are back faces seen from outside (flipped normals or an open mesh). Red edges are open boundaries, orange edges are non-manifold, yellow edges join inconsistent normals, red faces self-intersect or are inside out. Axis lines from the origin: X red, Y green, Z blue.",
+    let mut legend = String::from("views are orthographic and share one scale, in reading order. ");
+    legend.push_str(match opts.mode {
+        Mode::Shaded => "Magenta faces are back faces seen from outside (flipped normals or an open mesh). Red edges are open boundaries, orange edges are non-manifold, yellow edges join inconsistent normals, red faces self-intersect or are inside out. Axis lines from the origin: X red, Y green, Z blue.",
+        Mode::Normals => "Colour is the surface direction: reddish faces point +X, greenish +Y, bluish +Z. Smooth colour changes mean smooth shading; hard colour steps are creases.",
+        Mode::Depth => "Brightness is closeness to the camera: white is nearest, dark grey is farthest.",
+        Mode::Uv => "A checkerboard is drawn through the UVs. Squares that stay square and equal in size mean even UVs; stretched or tiny squares mean distortion. Hue drifts across the texture so islands can be told apart.",
+        Mode::Silhouette => "Black shape on white: outline only.",
+    });
+    let mut v = json!({
+        "op": "render", "path": path, "width": img.width, "height": img.height,
+        "views": labels, "objects": names, "bytes": bytes, "mode": mode_name,
+        "legend": legend,
         "issue_markers_drawn": flagged,
-    }))
+    });
+    if let Some((_, n)) = highlight {
+        v["highlighted_faces"] = json!(n);
+        v["highlight_note"] = json!(if n == 0 { "the selection matched no faces" } else { "orange faces are the ones the selection matches; grey faces are not selected" });
+    }
+    if !legend_names.is_empty() {
+        v["face_name_colors"] = json!(legend_names);
+    }
+    if opts.section.is_some() {
+        v["section_note"] = json!("the part on one side of the cut plane is hidden; the hatched orange area is the inside of the solid where the plane cuts it. Hollow regions show the far inner surface instead");
+    }
+    if !no_uv.is_empty() {
+        v["warning"] = json!(format!("no UVs on: {}. Run `unwrap` first; these are drawn in their plain colour", no_uv.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(v)
 }
 
 // ------------------------------------------------------------------ io
@@ -961,7 +1175,7 @@ fn op_export(s: &mut Session, a: &Args) -> R {
             warnings.push(format!("{n}: {} ({})", iss.code, iss.count));
         }
         tris += s.scene.objects[i].1.mesh.num_triangles();
-        named.push(crate::io::Named { name: n, mesh: &s.scene.objects[i].1.mesh, color: s.scene.color_of(i) });
+        named.push(crate::io::Named { name: n, mesh: &s.scene.objects[i].1.mesh, color: s.scene.color_of(i), shade: s.scene.objects[i].1.shade });
     }
     let data = crate::io::export(&named, &fmt, y_up).map_err(|e| err("E_IO", e))?;
     if let Some(dir) = path.parent() {
@@ -1000,13 +1214,13 @@ const FACES_REQ: P = req("faces", "selection", "Which faces: \"all\", a list of 
 const AXIS_Z: P = opt("axis", "string", "z", "\"x\", \"y\" or \"z\".");
 
 macro_rules! op {
-    ($name:literal, $group:literal, $run:ident, creates, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
+    ($name:literal, $group:literal, $run:path, creates, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
         OpDef { name: $name, group: $group, summary: $summary, params: &[$($p),*], creates: true, mutates: true, run: $run, example: $ex }
     };
-    ($name:literal, $group:literal, $run:ident, mutates, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
+    ($name:literal, $group:literal, $run:path, mutates, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
         OpDef { name: $name, group: $group, summary: $summary, params: &[$($p),*], creates: false, mutates: true, run: $run, example: $ex }
     };
-    ($name:literal, $group:literal, $run:ident, reads, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
+    ($name:literal, $group:literal, $run:path, reads, $summary:literal, [$($p:expr),* $(,)?], $ex:literal) => {
         OpDef { name: $name, group: $group, summary: $summary, params: &[$($p),*], creates: false, mutates: false, run: $run, example: $ex }
     };
 }
@@ -1082,6 +1296,25 @@ static OPS: &[OpDef] = &[
         opt("points", "[[x,y,z],...]", "none", "Points to wrap."),
         opt("objects", "string[]", "none", "Objects whose vertices are added to the point set."),
     ], r#"{"op":"hull","objects":["ball_a","ball_b"],"name":"blend"}"#),
+    op!("trace", "create", h2::op_trace, creates, "Turn a reference image into a starting shape. The subject's outline is traced and either extruded (prism) or revolved (lathe). Returns the traced points so they can be edited and rebuilt.", [
+        req("image", "string", "PNG or JPEG showing the subject straight on, against a plain or transparent background."),
+        opt("mode", "string", "prism", "prism: extrude the outline, standing upright facing the front view. lathe: revolve half the width at each height around Z (round, symmetric objects)."),
+        opt("height", "number", "1", "Height of the result; the width follows the image's proportions."),
+        opt("depth", "number", "height * 0.2", "Thickness along Y (prism only)."),
+        opt("segments", "integer", "48", "Divisions around the axis (lathe only)."),
+        opt("detail", "number", "0.008", "How closely to follow the outline, as a fraction of its size. Smaller keeps more points."),
+        opt("max_points", "integer", "160", "Upper limit on outline points (prism only)."),
+        opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject (0 to 441). Ignored when the image has transparency."),
+    ], r#"{"op":"trace","image":"vase.png","mode":"lathe","height":0.3,"name":"vase"}"#),
+    op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
+        opt("front", "string", "none", "Image seen from the front (looking along +Y)."),
+        opt("right", "string", "none", "Image seen from the right side (looking along -X)."),
+        opt("top", "string", "none", "Image seen from above, with the front of the object at the bottom of the picture."),
+        opt("height", "number", "1", "Height of the result along Z; the other sizes follow the images."),
+        opt("resolution", "integer", "64", "Grid cells along the longest side, 8 to 200. Higher keeps finer detail and makes more faces."),
+        opt("smooth", "integer", "1", "Smoothing passes that soften the grid's stair steps."),
+        opt("threshold", "number", "40", "Background separation, as in trace."),
+    ], r#"{"op":"carve","front":"car_front.png","right":"car_side.png","height":1.4,"name":"car"}"#),
     // ---- object
     op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
         OBJ,
@@ -1115,6 +1348,12 @@ static OPS: &[OpDef] = &[
         opt("name", "string", "first object's name", "Name of the result."),
     ], r#"{"op":"join","objects":["seat","back"],"name":"chair"}"#),
     op!("separate", "object", op_separate, mutates, "Split an object into one object per disconnected shell.", [OBJ], r#"{"op":"separate","object":"parts"}"#),
+    op!("shade", "object", h2::op_shade, mutates, "Choose smooth or flat shading. Smooth makes curved surfaces look round in renders and exported normals without adding geometry; edges sharper than the angle stay crisp.", [
+        opt("object", "string", "all objects", "One object."),
+        opt("objects", "string[]", "all objects", "Several objects."),
+        opt("mode", "string", "smooth", "smooth or flat."),
+        opt("angle", "number", "30", "Faces meeting at less than this many degrees are blended. 180 smooths everything."),
+    ], r#"{"op":"shade","object":"vase","mode":"smooth","angle":40}"#),
     // ---- edit
     op!("extrude", "edit", op_extrude, mutates, "Push faces out (or in) and build walls around them. Returns the ids of the moved faces and the new side faces.", [
         OBJ, FACES_REQ,
@@ -1182,10 +1421,11 @@ static OPS: &[OpDef] = &[
         opt("factor", "number", "0.5", "Strength per iteration, 0 to 1."),
         opt("pin_boundary", "boolean", "false", "Keep open edges fixed."),
     ], r#"{"op":"smooth","object":"rock","iterations":3}"#),
-    op!("decimate", "edit", op_decimate, mutates, "Reduce the triangle count while keeping the shape (quadric edge collapse). The result is all triangles.", [
+    op!("decimate", "edit", op_decimate, mutates, "Reduce the triangle count while keeping the shape, with one chosen method. Use `optimize` to compare methods and pick automatically.", [
         OBJ,
         opt("ratio", "number", "none", "Fraction of triangles to keep, between 0 and 1. Give this or target_triangles."),
         opt("target_triangles", "integer", "none", "Triangle count to aim for."),
+        opt("method", "string", "collapse", "collapse (quadric edge collapse), planar (merge flat regions, lossless), cluster (grid merge, fastest) or voxel (rebuild as an even quad shell). `optimize` tries them all and compares."),
     ], r#"{"op":"decimate","object":"rock","ratio":0.25}"#),
     op!("displace", "edit", op_displace, mutates, "Push vertices along their normals by 3D noise: rocks, terrain, organic roughness. Needs enough vertices to show.", [
         OBJ,
@@ -1213,6 +1453,34 @@ static OPS: &[OpDef] = &[
     op!("repair", "edit", op_repair, mutates, "One-step fix-up: weld, remove bad faces, fill holes, recalculate normals. Reports what each stage changed and the issues before and after.", [
         OBJ, opt("weld_distance", "number", "auto", "Merge distance for the weld stage."),
     ], r#"{"op":"repair","object":"scan"}"#),
+    op!("name_faces", "edit", h2::op_name_faces, mutates, "Give a set of faces a name. Named faces can be selected by that name later, and the names follow the faces through later edits (extrude, bevel, boolean, subdivide and the rest).", [
+        OBJ, FACES_REQ,
+        req("name", "string", "The name, e.g. \"lid_seat\". Faces have one name each; naming them again replaces it."),
+    ], r#"{"op":"name_faces","object":"body","faces":{"side":"+z","extreme":true},"name":"deck"}"#),
+    op!("unwrap", "edit", h2::op_unwrap, mutates, "Create UV texture coordinates and report their quality. Do this last: operations that change topology drop UVs.", [
+        OBJ,
+        opt("method", "string", "smart", "smart (islands of similarly facing faces, packed), box (six-sided projection, packed), cylinder or sphere (wrapped around `axis`), planar (flat projection along `axis`)."),
+        opt("angle", "number", "66", "smart only: how far a face may turn from its island's direction. Smaller makes more, flatter islands."),
+        opt("axis", "string", "z", "Axis for cylinder, sphere and planar."),
+        opt("margin", "number", "0.01", "Gap around each island as a fraction of the texture (smart and box)."),
+    ], r#"{"op":"unwrap","object":"crate","method":"smart"}"#),
+    op!("remesh", "edit", h2::op_remesh, mutates, "Rebuild a closed object as one even all-quad skin (voxel remesh). Fuses overlapping shells, removes hidden interior faces and self-intersections. Rounds sharp edges and loses detail smaller than a voxel.", [
+        OBJ,
+        opt("resolution", "integer", "48", "Voxels along the longest side, 4 to 320. Give this or voxel_size."),
+        opt("voxel_size", "number", "none", "Voxel edge length in scene units."),
+        opt("smooth", "integer", "1", "Relaxation passes along the surface."),
+    ], r#"{"op":"remesh","object":"creature","resolution":64}"#),
+    op!("quads", "edit", h2::op_quads, mutates, "Pair neighbouring triangles into quads where the pair is flat and well shaped. Leftover triangles stay.", [
+        OBJ, opt("angle", "number", "25", "Largest angle in degrees between two triangles that may be paired."),
+    ], r#"{"op":"quads","object":"scan"}"#),
+    op!("optimize", "edit", h2::op_optimize, reads, "Reduce triangles by trying several methods, measuring each against the original (deviation, volume change, watertightness, issues), and applying the best. Returns the comparison table. With apply \"none\" it only reports.", [
+        OBJ,
+        opt("ratio", "number", "0.5", "Fraction of triangles to keep. Give this or target_triangles."),
+        opt("target_triangles", "integer", "none", "Triangle count to aim for."),
+        opt("methods", "string[]", "all", "Methods to try: collapse, planar, cluster, voxel."),
+        opt("apply", "string", "best", "best: apply the eligible candidate with the least deviation. none: change nothing, just report. Or a method name to apply that one."),
+        opt("max_deviation_percent", "number", "none", "Reject candidates whose worst deviation exceeds this percentage of the object's size."),
+    ], r#"{"op":"optimize","object":"rock","ratio":0.25}"#),
     // ---- verify
     op!("scene", "verify", op_scene, reads, "List every object with its size, position and counts.", [], r#"{"op":"scene"}"#),
     op!("inspect", "verify", op_inspect, reads, "Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. Without an object it reports the whole scene and flags floating objects.", [
@@ -1232,8 +1500,82 @@ static OPS: &[OpDef] = &[
         opt("wireframe", "boolean", "false", "Draw face edges to show topology."),
         opt("issues", "boolean", "true", "Draw the issue overlay."),
         opt("axes", "boolean", "true", "Draw the world axes at the origin."),
+        opt("mode", "string", "shaded", "shaded, normals (surface direction as colour), depth (near is bright), uv (checkerboard through the UVs) or silhouette (black outline on white)."),
+        opt("highlight", "selection", "none", "Preview a face selection on one object: matched faces are painted orange, the rest grey. Use it before an edit to confirm the query selects what you mean."),
+        opt("color_by", "string", "object", "\"names\" colours faces by their face name and returns the colour of each name."),
+        opt("section", "object", "none", "Cut the view open: {\"axis\":\"x\"|\"y\"|\"z\",\"at\":number} hides everything beyond that coordinate (\"flip\":true hides the other side), or {\"normal\":[x,y,z],\"point\":[x,y,z]}. The cut through solid material is hatched orange. Without `views` you get the view facing the cut plus iso."),
+        opt("dimensions", "boolean", "false", "Draw the overall width and height with their values on the axis-aligned views."),
+        opt("labels", "boolean", "true", "Draw view names and the size caption. Turn off for a clean picture, e.g. a silhouette to use as a reference image."),
         opt("path", "string", "auto", "Output PNG path. Auto-numbered in the working directory when omitted."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
+    op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
+    op!("spec", "verify", h2::op_spec, mutates, "Record what the finished object must satisfy. Later results for that object report which checks pass, so progress is measured instead of judged by eye.", [
+        OBJ,
+        opt("size", "object|vec3", "none", "Target size per axis: {\"x\": 2, \"z\": [0.9, 1.1]} or [x, y, z]. A single number allows `tolerance` either way; a [min, max] pair is a range."),
+        opt("tolerance", "number", "0.02", "Fractional tolerance for single-number targets (0.02 is 2%)."),
+        opt("watertight", "boolean", "none", "Must be a closed mesh."),
+        opt("no_issues", "boolean", "none", "Must have no errors or warnings."),
+        opt("single_shell", "boolean", "none", "Must be one connected piece."),
+        opt("max_triangles", "integer", "none", "Triangle budget."),
+        opt("min_triangles", "integer", "none", "Minimum triangle count."),
+        opt("volume", "number|[min,max]", "none", "Target volume."),
+        opt("on_ground", "boolean", "none", "Lowest point must be at z = 0."),
+        opt("min_thickness", "number", "none", "Thinnest allowed wall (checked by `check` and `review`, not after every step)."),
+        opt("has_uvs", "boolean", "none", "Must be unwrapped."),
+        opt("touching", "string[]", "none", "Objects whose bounding boxes this one must touch."),
+        opt("matches_reference", "object", "none", "{\"image\": path, \"view\": \"front\", \"min\": 0.85}: the outline must match a reference image at least this well (checked by `check` and `review`)."),
+        opt("clear", "boolean", "false", "Remove this object's spec."),
+    ], r#"{"op":"spec","object":"mug","size":{"z":[0.09,0.11]},"watertight":true,"single_shell":true,"max_triangles":4000}"#),
+    op!("check", "verify", h2::op_check, reads, "Evaluate every recorded spec in full and report pass or fail per check.", [
+        opt("object", "string", "all with a spec", "Only this object."),
+    ], r#"{"op":"check"}"#),
+    op!("compare", "verify", h2::op_compare, reads, "Measure how far an object's surface is from another object's, or from its own earlier state at a checkpoint: deviation, volume, area and size change.", [
+        OBJ,
+        opt("to", "string", "none", "Object to compare against."),
+        opt("checkpoint", "string", "none", "Compare against this object as it was at a checkpoint (or against `to` in that checkpoint)."),
+        opt("samples", "integer", "6000", "Surface sample points per side."),
+    ], r#"{"op":"compare","object":"rock","checkpoint":"before_decimate"}"#),
+    op!("section", "verify", h2::op_section, reads, "Cut objects with a plane and measure the cross-section: area of solid material, perimeter, number of outlines, width and height. Also renders the cut.", [
+        opt("object", "string", "all", "One object."),
+        opt("objects", "string[]", "all", "Several objects."),
+        opt("axis", "string", "none", "\"x\", \"y\" or \"z\": the plane is perpendicular to this axis."),
+        opt("at", "number", "0", "Position of the plane on that axis."),
+        opt("normal", "vec3", "none", "Plane normal, instead of axis."),
+        opt("point", "vec3", "[0,0,0]", "A point on the plane, with normal."),
+        opt("plane", "object", "none", "The same as one object: {\"axis\":\"z\",\"at\":0.5}."),
+        opt("render", "boolean", "true", "Write a picture of the cut."),
+        opt("size", "integer", "512", "Pixels per view."),
+        opt("path", "string", "auto", "Output PNG path."),
+    ], r#"{"op":"section","object":"mug","axis":"y","at":0}"#),
+    op!("variants", "verify", h2::op_variants, reads, "Try several values of a parameter and see the results side by side in one picture, with statistics for each. The scene is left unchanged unless `keep` names a variant.", [
+        req("ops", "op[]", "Operations to run for each variant. Use \"$name\" where a varied value goes, \"=expr\" for arithmetic on it (e.g. \"=r*2\"), or \"${name}\" inside a longer string."),
+        req("vary", "object", "Values to try: {\"r\": [0.2, 0.3, 0.4]}. Several lists of equal length vary together."),
+        opt("combine", "boolean", "false", "With several lists, try every combination instead of pairing them up."),
+        opt("object", "string", "last object touched", "Draw and report only this object."),
+        opt("objects", "string[]", "all", "Draw only these objects."),
+        opt("views", "view[]|string", "[\"iso\"]", "Views per variant (up to 4)."),
+        opt("size", "integer", "320", "Pixels per view."),
+        opt("keep", "integer", "none", "Apply this variant (numbered from 1) after comparing."),
+        opt("path", "string", "auto", "Output PNG path."),
+    ], r#"{"op":"variants","ops":[{"op":"cylinder","name":"leg","radius":"$r","height":1},{"op":"taper","object":"leg","factor":"$t"}],"vary":{"r":[0.1,0.15,0.2],"t":[0.5,0.6,0.7]}}"#),
+    op!("uv_layout", "verify", h2::op_uv_layout, reads, "Draw an object's UV islands in texture space and report UV quality.", [
+        OBJ,
+        opt("size", "integer", "768", "Image size in pixels."),
+        opt("path", "string", "auto", "Output PNG path."),
+    ], r#"{"op":"uv_layout","object":"crate"}"#),
+    op!("reference_info", "verify", h2::op_reference_info, reads, "Measure a reference image: the subject's width-to-height ratio, its width and position at each height, symmetry, enclosed openings and main colours. Numbers to model from instead of estimating by eye.", [
+        req("image", "string", "PNG or JPEG, subject on a plain or transparent background."),
+        opt("bands", "integer", "10", "How many height bands to measure."),
+        opt("threshold", "number", "40", "Background separation (0 to 441); ignored when the image has transparency."),
+    ], r#"{"op":"reference_info","image":"vase.png"}"#),
+    op!("reference", "verify", h2::op_reference, reads, "Compare the model's outline with a reference image from one view. Returns a match score, where the model is too wide, narrow or offset at each height, and an overlay picture.", [
+        req("image", "string", "PNG or JPEG, subject on a plain or transparent background, seen straight on."),
+        opt("object", "string", "all", "One object."),
+        opt("objects", "string[]", "all", "Several objects, compared together."),
+        opt("view", "string", "front", "Which side of the model the image shows: front, back, left, right, top or bottom."),
+        opt("threshold", "number", "40", "Background separation (0 to 441); ignored when the image has transparency."),
+        opt("path", "string", "auto", "Output PNG path for the overlay."),
+    ], r#"{"op":"reference","image":"vase.png","object":"vase","view":"front"}"#),
     // ---- io
     op!("import", "io", op_import, mutates, "Load a mesh file as one or more objects. STL and glTF triangles are welded back into a connected mesh.", [
         req("path", "string", "File to read: .glb, .obj, .stl or .ply."),
@@ -1250,6 +1592,22 @@ static OPS: &[OpDef] = &[
     // ---- session
     op!("undo", "session", op_undo, reads, "Undo the most recent changes.", [opt("steps", "integer", "1", "How many operations to undo.")], r#"{"op":"undo"}"#),
     op!("reset", "session", op_reset, mutates, "Delete every object. Can be undone.", [], r#"{"op":"reset"}"#),
+    op!("checkpoint", "session", h2::op_checkpoint, mutates, "Save the whole scene under a name. Cheap; take one before anything risky.", [req("name", "string", "Checkpoint name. Reusing a name replaces it.")], r#"{"op":"checkpoint","name":"before_bevel"}"#),
+    op!("restore", "session", h2::op_restore, mutates, "Return the scene to a checkpoint. Can be undone.", [req("name", "string", "Checkpoint to return to.")], r#"{"op":"restore","name":"before_bevel"}"#),
+    op!("recipe_save", "session", h2::op_recipe_save, reads, "Save a parametric sequence of operations as a reusable recipe file. It is tested with its default parameters first.", [
+        req("name", "string", "Recipe name (letters, digits, _ and -)."),
+        req("ops", "op[]", "Operations, with \"$param\" where a parameter goes, \"=expr\" for arithmetic (e.g. \"=width/2 - 0.1\"; functions min, max, sqrt, abs, floor, ceil, round, sin, cos, tan in degrees) and \"${param}\" inside longer strings such as object names."),
+        opt("params", "object", "{}", "Parameter names and default values, e.g. {\"width\": 1.2, \"legs\": 4, \"name\": \"table\"}."),
+        opt("description", "string", "", "What the recipe makes."),
+    ], r#"{"op":"recipe_save","name":"post","params":{"name":"post","h":2,"r":0.1},"ops":[{"op":"cylinder","name":"$name","radius":"$r","height":"$h","anchor":"bottom"},{"op":"sphere","name":"${name}_cap","radius":"=r*1.5","at":[0,0,"$h"]},{"op":"boolean","object":"$name","tool":"${name}_cap","mode":"union"}]}"#),
+    op!("recipe", "session", h2::op_recipe, reads, "Run a saved recipe with arguments. Its steps are recorded individually, and it either all applies or none of it does.", [
+        req("name", "string", "Recipe name."),
+        opt("args", "object", "defaults", "Parameter values that override the recipe's defaults."),
+    ], r#"{"op":"recipe","name":"post","args":{"name":"gatepost","h":3}}"#),
+    op!("recipes", "session", h2::op_recipes, reads, "List saved recipes with their parameters, or show one in full.", [opt("name", "string", "none", "Recipe to show.")], r#"{"op":"recipes"}"#),
+    op!("guide", "session", h2::op_guide, reads, "Workflow playbooks: how to approach a kind of task with this tool, step by step with example operations. Read the relevant one before starting.", [
+        opt("topic", "string", "list topics", "start, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize or verify."),
+    ], r#"{"op":"guide","topic":"from_reference"}"#),
     op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string", "none", "Operation name, or \"selection\" for the face selection syntax.")], r#"{"op":"ops","name":"extrude"}"#),
 ];
 
@@ -1266,6 +1624,10 @@ pub const SELECTION_DOC: &str = r#"Face selection has no stored state: each oper
   {"box": [[x0,y0,z0],[x1,y1,z1]]}       faces whose centre is inside the box
   {"area": {"min": 0.1, "max": 2}}       faces by area
   {"sides": 4}                           faces by vertex count
+  "top"  or  {"tag": "top"}              faces carrying a name. Boxes name their faces top, bottom, left, right, front, back;
+                                         cylinders, cones and prisms name top, bottom, side. Names survive later edits.
+                                         After a boolean, faces made by the tool are named after it ("hole", or "hole.side").
+                                         "hole.*" matches every name with that prefix. Add your own with `name_faces`.
   {"and": [q, q]}  {"or": [q, q]}  {"not": q}
 Keys inside one query object combine with AND, e.g. {"side": "+z", "box": [[-1,-1,0.9],[1,1,1.1]]}."#;
 

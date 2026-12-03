@@ -10,6 +10,7 @@
 //!   {"box": [[x0,y0,z0],[x1,y1,z1]]}        faces whose centre is inside the box
 //!   {"area": {"min": 0.1, "max": 2}}        faces by area
 //!   {"sides": 4}                            faces by vertex count
+//!   "top" or {"tag": "top"}                 faces carrying a name (see `name_faces`); "hole.*" matches a prefix
 //!   {"and": [q, q]}, {"or": [q, q]}, {"not": q}
 
 use crate::mesh::{Mesh, V3};
@@ -33,13 +34,35 @@ fn vec3(v: &Value) -> Result<V3, String> {
     Ok(V3::new(f(0)?, f(1)?, f(2)?))
 }
 
+/// Faces carrying a name. A trailing `*` matches every name with that prefix.
+/// None when no face matches.
+fn by_tag(m: &Mesh, name: &str) -> Option<Vec<bool>> {
+    if m.face_tag.len() != m.num_faces() {
+        return None;
+    }
+    let name = name.strip_prefix('@').unwrap_or(name);
+    let ids: Vec<u32> = match name.strip_suffix('*') {
+        Some(prefix) => m.tag_names.iter().enumerate().filter(|(_, n)| n.starts_with(prefix)).map(|(i, _)| i as u32 + 1).collect(),
+        None => m.find_tag(name).into_iter().collect(),
+    };
+    let sel: Vec<bool> = m.face_tag.iter().map(|t| ids.contains(t)).collect();
+    sel.iter().any(|b| *b).then_some(sel)
+}
+
 pub fn select_faces(m: &Mesh, q: &Value) -> Result<Vec<bool>, String> {
     let nf = m.num_faces();
     match q {
         Value::String(s) if s == "all" => Ok(vec![true; nf]),
         Value::String(s) => {
+            if let Some(sel) = by_tag(m, s) {
+                return Ok(sel);
+            }
             if parse_axis(s).is_some() {
                 return select_faces(m, &serde_json::json!({"side": s}));
+            }
+            let names: Vec<String> = m.tag_counts().into_iter().map(|t| t.0).collect();
+            if !names.is_empty() {
+                return Err(format!("no faces are named '{s}'. Face names on this object: {}", names.join(", ")));
             }
             Err(format!("unknown selection '{s}'. Use \"all\", a list of face ids, or a query object such as {{\"side\": \"+z\"}}"))
         }
@@ -57,13 +80,24 @@ pub fn select_faces(m: &Mesh, q: &Value) -> Result<Vec<bool>, String> {
         Value::Object(o) => {
             let mut sel = vec![true; nf];
             let mut matched_key = false;
-            let known = ["side", "extreme", "normal", "angle", "box", "area", "sides", "and", "or", "not"];
+            let known = ["tag", "side", "extreme", "normal", "angle", "box", "area", "sides", "and", "or", "not"];
             for k in o.keys() {
                 if !known.contains(&k.as_str()) {
                     return Err(format!("unknown selection key '{k}'. Valid keys: {}", known.join(", ")));
                 }
             }
             let angle = o.get("angle").and_then(|a| a.as_f64());
+            if let Some(t) = o.get("tag") {
+                matched_key = true;
+                let name = t.as_str().ok_or("tag must be a face name string")?;
+                let names: Vec<String> = m.tag_counts().into_iter().map(|t| t.0).collect();
+                let by = by_tag(m, name).ok_or_else(|| {
+                    if names.is_empty() { format!("no faces are named '{name}': this object has no named faces. Name some with `name_faces`") } else { format!("no faces are named '{name}'. Face names on this object: {}", names.join(", ")) }
+                })?;
+                for f in 0..nf {
+                    sel[f] &= by[f];
+                }
+            }
             if let Some(s) = o.get("side") {
                 matched_key = true;
                 let name = s.as_str().ok_or("side must be a string such as \"+z\"")?;

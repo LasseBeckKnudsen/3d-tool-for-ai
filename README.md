@@ -23,6 +23,23 @@ the human layer:
 - **Verification built in.** Labelled multi-view renders with defects drawn on them,
   plus statistics and 13 issue checks that each name their fix.
 - **Atomic batches and undo.** A failed batch changes nothing.
+- **Guidance in the loop.** Results carry next-step hints, `guide` returns playbooks,
+  `spec` stores acceptance checks that are re-evaluated after every change, and `review`
+  gives a critique of the whole scene.
+- **Named faces that survive edits.** Primitives name their faces (`top`, `side`, ...),
+  booleans name the faces a tool cut, and the names follow the geometry through later edits.
+- **Try before committing.** `variants` renders several alternatives side by side,
+  `checkpoint` and `restore` bookmark states, and recipes turn op lists into parametric macros.
+- **Measuring views.** Cross-sections with exact cut area, dimension lines, depth,
+  normals and UV checker renders, and a highlight view for any selection.
+- **Shading and UVs.** Smooth shading with an angle limit, five UV unwrap methods with
+  quality statistics, a checker preview and a layout picture. Both export to GLB and OBJ.
+- **Mesh optimization.** `optimize` tries four reduction methods (collapse, planar,
+  cluster, voxel), measures each against the original and applies the best, or only reports.
+  `remesh`, `quads` and `compare` are available on their own.
+- **Reference images.** `reference_info` reads a picture's silhouette, `trace` turns it
+  into a prism or a lathed solid, `carve` builds a solid from front, side and top views,
+  and `reference` scores the model against the picture and says where it differs.
 
 ## Build
 
@@ -52,7 +69,8 @@ Add `--project model.kiln` to keep one model across separate invocations.
 {"mcpServers": {"kiln": {"command": "kiln", "args": ["mcp", "--project", "model.kiln", "--dir", "out"]}}}
 ```
 
-Six tools: `kiln_run`, `kiln_ops`, `kiln_render`, `kiln_inspect`, `kiln_scene`, `kiln_undo`.
+Eight tools: `kiln_run`, `kiln_ops`, `kiln_render`, `kiln_inspect`, `kiln_scene`, `kiln_undo`,
+`kiln_review`, `kiln_guide`.
 
 ## Reference
 
