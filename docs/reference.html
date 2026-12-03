@@ -352,7 +352,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>translate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Relative move.</td></tr>
 <tr><td><code>move_to</code></td><td>vec3</td><td><code>none</code></td><td>Absolute position: moves the pivot to this point.</td></tr>
-<tr><td><code>rotate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Degrees about X, then Y, then Z, around the pivot.</td></tr>
+<tr><td><code>rotate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X.</td></tr>
 <tr><td><code>scale</code></td><td>number|vec3</td><td><code>1</code></td><td>Scale factor(s) about the pivot. Negative mirrors (normals stay correct).</td></tr>
 <tr><td><code>pivot</code></td><td>string|vec3</td><td><code>center</code></td><td>&quot;center&quot; (bounding-box centre), &quot;bottom&quot; (centre of the underside), &quot;origin&quot; (world origin) or [x, y, z].</td></tr>
 </tbody></table></div>
@@ -436,7 +436,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>width</code></td><td>number</td><td><span class="req">required</span></td><td>Distance from the original edge to the new edges.</td></tr>
 <tr><td><code>angle</code></td><td>number</td><td><code>30</code></td><td>Only bevel edges whose faces meet at more than this many degrees.</td></tr>
-<tr><td><code>segments</code></td><td>integer</td><td><code>1</code></td><td>1 is a flat chamfer; 2 to 4 round the edge.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>1</code></td><td>1 is a flat chamfer; 2 or 3 round the edge.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;bevel&quot;,&quot;object&quot;:&quot;body&quot;,&quot;width&quot;:0.05,&quot;segments&quot;:2}</code></pre></details>
 <details class="op" data-op="subdivide subdivide every face into quads. with smooth (catmull-clark) the shape rounds off: a box becomes a blob. each level multiplies the face count by about 4."><summary><code class="opname">subdivide</code><span class="sig"><b>object</b>, levels, smooth</span><span class="sum">Subdivide every face into quads. With smooth (Catmull-Clark) the shape rounds off: a box becomes a blob. Each level multiplies the face count by about 4.</span></summary>
@@ -858,7 +858,8 @@ Keys inside one query object combine with AND, e.g. {&quot;side&quot;: &quot;+z&
 <tr><td><code>inconsistent_winding</code></td><td><span class="sev error">error</span></td><td>Neighbouring faces point opposite ways.</td><td>recalc_normals</td></tr>
 <tr><td><code>inverted_normals</code></td><td><span class="sev error">error</span></td><td>A whole shell is inside out.</td><td>recalc_normals</td></tr>
 <tr><td><code>duplicate_faces</code></td><td><span class="sev error">error</span></td><td>Two faces use the same vertices: a doubled surface.</td><td>cleanup</td></tr>
-<tr><td><code>self_intersections</code></td><td><span class="sev error">error</span></td><td>Faces pass through each other.</td><td>separate then boolean union, or undo</td></tr>
+<tr><td><code>self_intersections</code></td><td><span class="sev error">error</span></td><td>Faces of one shell pass through each other.</td><td>undo, or remesh</td></tr>
+<tr><td><code>overlapping_shells</code></td><td><span class="sev info">info</span></td><td>Separate shells of one object overlap. Normal for a visual asset, wrong for a printable solid.</td><td>leave it, or separate then boolean union</td></tr>
 <tr><td><code>open_boundary</code></td><td><span class="sev warning">warning</span></td><td>Edges with only one face: the mesh has holes and no defined volume.</td><td>fill_holes, weld or solidify</td></tr>
 <tr><td><code>duplicate_vertices</code></td><td><span class="sev warning">warning</span></td><td>Vertices on top of each other, so the surface is not connected there.</td><td>weld</td></tr>
 <tr><td><code>degenerate_faces</code></td><td><span class="sev warning">warning</span></td><td>Faces with zero area or a repeated vertex.</td><td>cleanup</td></tr>
@@ -934,7 +935,7 @@ flowchart TD
 <tr><td><code>ops</code></td><td>Mesh operators as pure functions over a mesh and a face mask.</td></tr>
 <tr><td><code>boolean</code></td><td>Union, difference, intersection, plane trim and convex hull through <code>manifold-rust</code>, a pure-Rust port of the Manifold kernel. Clean solids take the exact path; messy input falls back to its robust engine.</td></tr>
 <tr><td><code>select</code></td><td>Resolves a face query to a mask. Stateless.</td></tr>
-<tr><td><code>analysis</code></td><td>Statistics and the 13 issue checks, with element ids, locations and fixes.</td></tr>
+<tr><td><code>analysis</code></td><td>Statistics and the 14 issue checks, with element ids, locations and fixes.</td></tr>
 <tr><td><code>render</code></td><td>Orthographic z-buffer rasteriser with 2x supersampling, flat or smooth shading, crease and silhouette lines, wireframe, issue overlay, display modes, clip-plane sections, dimension lines, sheet composition and a built-in bitmap font for labels.</td></tr>
 <tr><td><code>bvh</code></td><td>Bounding volume hierarchy over triangles: closest point and ray queries. Behind wall thickness, surface deviation, surface distance, name carry-over and voxel remeshing.</td></tr>
 <tr><td><code>uv</code></td><td>Unwrap methods, island packing, UV quality numbers and the layout picture.</td></tr>

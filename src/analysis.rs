@@ -456,17 +456,32 @@ pub fn analyze(m: &Mesh, opt: &Options) -> Report {
     if opt.self_intersections && nf > 0 {
         let (hits, complete) = self_intersections(m, &canon, 40_000_000);
         rep.self_intersection_checked = complete;
-        if !hits.is_empty() {
-            let mut faces: Vec<u32> = hits.iter().flat_map(|&(a, b)| [a, b]).collect();
+        // Faces of one shell passing through each other are a defect. Separate shells that
+        // overlap are how assets are normally assembled, so that is only noted.
+        let (own, cross): (Vec<(u32, u32)>, Vec<(u32, u32)>) = hits.iter().partition(|&&(a, b)| comp[a as usize] == comp[b as usize]);
+        if !own.is_empty() {
+            let mut faces: Vec<u32> = own.iter().flat_map(|&(a, b)| [a, b]).collect();
             faces.sort_unstable();
             faces.dedup();
             rep.flagged_faces.extend(faces.iter().copied());
             issues.push(Issue {
-                code: "self_intersections", severity: "error", count: hits.len(),
-                message: format!("{} pairs of faces pass through each other ({} faces involved)", hits.len(), faces.len()),
+                code: "self_intersections", severity: "error", count: own.len(),
+                message: format!("{} pairs of faces of the same shell pass through each other ({} faces involved)", own.len(), faces.len()),
                 element: "face", samples: sample(&faces),
                 locations: faces.iter().take(3).map(|&f| m.face_centroid(f as usize)).collect(),
-                fix: "if shells overlap on purpose, `separate` then `boolean` union the parts; otherwise undo the operation that pushed faces through each other",
+                fix: "undo the operation that pushed faces through each other, or `remesh` to rebuild a clean skin",
+            });
+        }
+        if !cross.is_empty() {
+            let mut faces: Vec<u32> = cross.iter().flat_map(|&(a, b)| [a, b]).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            issues.push(Issue {
+                code: "overlapping_shells", severity: "info", count: cross.len(),
+                message: format!("separate shells of this object overlap ({} face pairs cross). Fine for a game or render asset; not for printing or for volume and booleans", cross.len()),
+                element: "face", samples: sample(&faces),
+                locations: faces.iter().take(3).map(|&f| m.face_centroid(f as usize)).collect(),
+                fix: "leave it for a visual asset; to make one solid, `separate` then `boolean` union the parts, or `remesh`",
             });
         }
     }

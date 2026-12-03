@@ -21,7 +21,7 @@ the human layer:
 - **Strict input.** A misspelt parameter, an empty selection or a no-op is an error with
   a hint, never silently ignored.
 - **Verification built in.** Labelled multi-view renders with defects drawn on them,
-  plus statistics and 13 issue checks that each name their fix.
+  plus statistics and 14 issue checks that each name their fix.
 - **Atomic batches and undo.** A failed batch changes nothing.
 - **Guidance in the loop.** Results carry next-step hints, `guide` returns playbooks,
   `spec` stores acceptance checks that are re-evaluated after every change, and `review`

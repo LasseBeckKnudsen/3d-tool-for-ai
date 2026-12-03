@@ -203,7 +203,7 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
         }
         materials.push(serde_json::json!({
             "name": o.name,
-            "pbrMetallicRoughness": {"baseColorFactor": [o.color[0], o.color[1], o.color[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7}
+            "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(o.color[0]), srgb_to_linear(o.color[1]), srgb_to_linear(o.color[2]), 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7}
         }));
         meshes.push(serde_json::json!({
             "name": o.name,
@@ -647,4 +647,10 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
         out.push(Imported { name, mesh: m });
     }
     Ok(out)
+}
+
+/// Kiln colours are sRGB (hex colours look as written); glTF stores base colour as linear.
+fn srgb_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }

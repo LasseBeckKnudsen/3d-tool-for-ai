@@ -13,7 +13,8 @@ pub const ISSUES: &[(&str, &str, &str, &str)] = &[
     ("inconsistent_winding", "error", "Neighbouring faces point opposite ways.", "recalc_normals"),
     ("inverted_normals", "error", "A whole shell is inside out.", "recalc_normals"),
     ("duplicate_faces", "error", "Two faces use the same vertices: a doubled surface.", "cleanup"),
-    ("self_intersections", "error", "Faces pass through each other.", "separate then boolean union, or undo"),
+    ("self_intersections", "error", "Faces of one shell pass through each other.", "undo, or remesh"),
+    ("overlapping_shells", "info", "Separate shells of one object overlap. Normal for a visual asset, wrong for a printable solid.", "leave it, or separate then boolean union"),
     ("open_boundary", "warning", "Edges with only one face: the mesh has holes and no defined volume.", "fill_holes, weld or solidify"),
     ("duplicate_vertices", "warning", "Vertices on top of each other, so the surface is not connected there.", "weld"),
     ("degenerate_faces", "warning", "Faces with zero area or a repeated vertex.", "cleanup"),
@@ -348,7 +349,7 @@ flowchart TD
 <tr><td><code>ops</code></td><td>Mesh operators as pure functions over a mesh and a face mask.</td></tr>
 <tr><td><code>boolean</code></td><td>Union, difference, intersection, plane trim and convex hull through <code>manifold-rust</code>, a pure-Rust port of the Manifold kernel. Clean solids take the exact path; messy input falls back to its robust engine.</td></tr>
 <tr><td><code>select</code></td><td>Resolves a face query to a mask. Stateless.</td></tr>
-<tr><td><code>analysis</code></td><td>Statistics and the 13 issue checks, with element ids, locations and fixes.</td></tr>
+<tr><td><code>analysis</code></td><td>Statistics and the 14 issue checks, with element ids, locations and fixes.</td></tr>
 <tr><td><code>render</code></td><td>Orthographic z-buffer rasteriser with 2x supersampling, flat or smooth shading, crease and silhouette lines, wireframe, issue overlay, display modes, clip-plane sections, dimension lines, sheet composition and a built-in bitmap font for labels.</td></tr>
 <tr><td><code>bvh</code></td><td>Bounding volume hierarchy over triangles: closest point and ray queries. Behind wall thickness, surface deviation, surface distance, name carry-over and voxel remeshing.</td></tr>
 <tr><td><code>uv</code></td><td>Unwrap methods, island packing, UV quality numbers and the layout picture.</td></tr>

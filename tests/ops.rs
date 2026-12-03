@@ -219,12 +219,12 @@ fn issue_detection_and_repair() {
     assert_eq!(rep["stages"]["vertices_welded"], 5);
     assert_eq!(rep["stages"]["holes_filled"], 1);
     clean(&mut s, "soup");
-    // self intersection
+    // overlapping shells in one object are noted, not an error
     run(&mut s, json!({"op": "box", "name": "x1"}));
     run(&mut s, json!({"op": "box", "name": "x2", "at": [0.5, 0.5, 0.5]}));
     run(&mut s, json!({"op": "join", "objects": ["x1", "x2"]}));
     let r = run(&mut s, json!({"op": "inspect", "object": "x1"}));
-    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["code"] == "self_intersections"), "{}", r["issues"]);
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["code"] == "overlapping_shells"), "{}", r["issues"]);
     // non-manifold edge: two boxes sharing one edge
     run(&mut s, json!({"op": "box", "name": "n1"}));
     run(&mut s, json!({"op": "box", "name": "n2", "at": [1, 1, 0]}));

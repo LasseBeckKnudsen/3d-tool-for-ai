@@ -360,3 +360,36 @@ fn reference_images() {
     assert_eq!(fail(&mut s, json!({"op": "carve", "front": "car_front.png"})), "E_MISSING_PARAM");
     assert_eq!(fail(&mut s, json!({"op": "trace", "image": "missing.png"})), "E_IO");
 }
+
+#[test]
+fn fixes_from_the_blender_comparison() {
+    let mut s = session("ab");
+    // Rounded bevels work on plain shapes.
+    for (i, segments) in [2, 3].iter().enumerate() {
+        let name = format!("b{i}");
+        run(&mut s, json!({"op": "box", "name": name}));
+        let r = run(&mut s, json!({"op": "bevel", "object": name, "width": 0.1, "segments": segments}));
+        assert_eq!(r["result"]["watertight"], true);
+        clean(&mut s, &name);
+    }
+    run(&mut s, json!({"op": "cylinder", "name": "c", "segments": 16}));
+    run(&mut s, json!({"op": "bevel", "object": "c", "width": 0.08, "segments": 3}));
+    clean(&mut s, "c");
+    // Overlapping shells in one object are noted, not flagged as broken; join keeps shading.
+    run(&mut s, json!({"op": "box", "name": "p"}));
+    run(&mut s, json!({"op": "box", "name": "q", "at": [0.5, 0.2, 0.3]}));
+    run(&mut s, json!({"op": "shade", "object": "p", "angle": 40}));
+    run(&mut s, json!({"op": "join", "objects": ["p", "q"]}));
+    let r = run(&mut s, json!({"op": "inspect", "object": "p"}));
+    let text = r.to_string();
+    assert!(text.contains("overlapping_shells") && !text.contains("self_intersections\""), "{text}");
+    assert_eq!(r["shading"]["smooth_angle"], 40.0, "{}", r["shading"]);
+    // GLB base colour is linear: sRGB 0.5 is about 0.214.
+    run(&mut s, json!({"op": "box", "name": "g", "color": [0.5, 0.5, 0.5], "at": [5, 0, 0]}));
+    let e = run(&mut s, json!({"op": "export", "path": "g.glb", "objects": ["g"]}));
+    let bytes = std::fs::read(s.base_dir.join(e["path"].as_str().unwrap().trim_start_matches("./"))).unwrap();
+    let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&bytes[20..20 + n]).unwrap();
+    let c = doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][0].as_f64().unwrap();
+    assert!((c - 0.214).abs() < 0.005, "{c}");
+}

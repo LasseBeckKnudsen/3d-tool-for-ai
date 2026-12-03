@@ -439,10 +439,14 @@ fn op_join(s: &mut Session, a: &Args) -> R {
         }
     }
     let target = a.str("name")?.unwrap_or(&names[0]).to_string();
+    let shade = s.scene.objects[s.scene.index(&names[0]).unwrap()].1.shade;
     for n in &names {
         s.remove(n)?;
     }
     let name = s.add(Some(&target), "joined", out, color, false)?;
+    // The joined object keeps the first object's shading, as it keeps its colour.
+    let i = s.scene.index(&name).unwrap();
+    s.scene.objects[i].1.shade = shade;
     done(s, a, &name, json!({"note": "shells are combined but not fused; use boolean union to fuse overlapping parts into one solid"}))
 }
 
@@ -499,7 +503,7 @@ fn op_inset(s: &mut Session, a: &Args) -> R {
 fn op_bevel(s: &mut Session, a: &Args) -> R {
     let name = object_name(a)?;
     let width = a.pos("width", 0.0)?;
-    let segments = a.int_or("segments", 1)?.clamp(1, 4);
+    let segments = a.int_or("segments", 1)?.clamp(1, 3);
     let angle = a.num_or("angle", 30.0)?;
     let before = s.report(name, false)?;
     if !before.watertight || !before.consistent_winding {
@@ -515,7 +519,8 @@ fn op_bevel(s: &mut Session, a: &Args) -> R {
     let (mut w, mut ang) = (width, angle);
     for _ in 0..segments {
         m = mo::bevel(&m, w, ang).ok_or_else(too_wide)?;
-        w *= 0.42;
+        // Kept under the inradius of the small corner faces the previous pass made, or they fold.
+        w *= 0.3;
         ang = (ang * 0.5).max(8.0);
     }
     // Never hand back a mesh that is worse than the one we were given.
@@ -1322,7 +1327,7 @@ static OPS: &[OpDef] = &[
         OBJ,
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
-        opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot."),
+        opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
         opt("scale", "number|vec3", "1", "Scale factor(s) about the pivot. Negative mirrors (normals stay correct)."),
         opt("pivot", "string|vec3", "center", "\"center\" (bounding-box centre), \"bottom\" (centre of the underside), \"origin\" (world origin) or [x, y, z]."),
     ], r#"{"op":"transform","object":"arm","rotate":[0,45,0],"move_to":[1,0,2]}"#),
@@ -1373,7 +1378,7 @@ static OPS: &[OpDef] = &[
         OBJ,
         req("width", "number", "Distance from the original edge to the new edges."),
         opt("angle", "number", "30", "Only bevel edges whose faces meet at more than this many degrees."),
-        opt("segments", "integer", "1", "1 is a flat chamfer; 2 to 4 round the edge."),
+        opt("segments", "integer", "1", "1 is a flat chamfer; 2 or 3 round the edge."),
     ], r#"{"op":"bevel","object":"body","width":0.05,"segments":2}"#),
     op!("subdivide", "edit", op_subdivide, mutates, "Subdivide every face into quads. With smooth (Catmull-Clark) the shape rounds off: a box becomes a blob. Each level multiplies the face count by about 4.", [
         OBJ,
