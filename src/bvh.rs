@@ -320,11 +320,15 @@ pub fn min_thickness(m: &Mesh, bvh: &Bvh, max_faces: usize) -> Option<(f64, u32,
     let eps = m.diag() * 1e-7;
     let mut best: Option<(f64, u32, V3)> = None;
     for f in (0..nf).step_by(step) {
-        let n = m.face_normal(f);
+        // Start on one triangle of the face: a bent quad's centroid can lie off its own surface.
+        let fv = m.face(f);
+        let (p0, p1, p2) = (m.positions[fv[0] as usize], m.positions[fv[1] as usize], m.positions[fv[2] as usize]);
+        let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
         if n == V3::ZERO {
             continue;
         }
-        let c = m.face_centroid(f);
+        let c = (p0 + p1 + p2) / 3.0;
+        let eps = eps.max((p1 - p0).length() * 1e-4);
         if let Some((t, _)) = bvh.ray(c - n * eps, -n, eps) {
             if best.map_or(true, |b| t < b.0) {
                 best = Some((t, f as u32, c));

@@ -412,12 +412,17 @@ pub fn review(s: &Session) -> Value {
     }
     let errors = findings.iter().filter(|f| f["severity"] == "error").count();
     let warnings = findings.iter().filter(|f| f["severity"] == "warning").count();
-    json!({
-        "verdict": if objs.is_empty() { "empty" } else if errors > 0 { "broken" } else if warnings > 0 { "needs_attention" } else { "ready" },
+    let detail = crate::handlers3::detail_note(s);
+    let mut v = json!({
+        "verdict": if objs.is_empty() { "empty" } else if errors > 0 { "broken" } else if warnings > 0 { "needs_attention" } else if detail.is_some() { "blockout_only" } else { "ready" },
         "errors": errors, "warnings": warnings,
         "findings": findings,
-        "next": if errors + warnings == 0 { "render once more to confirm the look, then export" } else { "fix errors first, then warnings; re-run `review`" },
-    })
+        "next": if errors + warnings > 0 { "fix errors first, then warnings; re-run `review`" } else if detail.is_some() { "the mesh is clean, but the model is still a blockout: follow `detail.do_next`, then review again" } else { "render once more to confirm the look, then export" },
+    });
+    if let Some(d) = detail {
+        v["detail"] = d;
+    }
+    v
 }
 
 // ------------------------------------------------------------------ playbooks
@@ -425,6 +430,7 @@ pub fn review(s: &Session) -> Value {
 pub const TOPICS: &[(&str, &str)] = &[
     ("start", "The core loop and the habits that keep a model correct."),
     ("hard_surface", "Mechanical parts, furniture, buildings, props with flat faces and crisp edges."),
+    ("detail", "Turning a blockout of plain shapes into a finished asset: the detail ladder."),
     ("organic", "Rocks, terrain, creatures, soft rounded forms."),
     ("from_reference", "Modelling from one or more reference images."),
     ("printable", "Solids for 3D printing: closed, one shell, thick enough."),
@@ -441,7 +447,8 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Cheapest way to work: put a whole build in one JSON file and run it with `kiln run file.json --project p.kiln`, ending the file with one `render` (add \"beside\": <reference image> to see target and model in one picture). Long batches print a short result. Edit the file and run again from a `reset` rather than patching the scene step by step.",
             "No outside script is needed for repeated parts: `repeat` loops operations with a counter and arithmetic, `radial_array` and `array` copy in rings and rows, `scatter` spreads copies over a surface, and `tube` with `radii` makes any tapered limb or branch between points.",
             "Work in small batches while exploring: 3 to 8 operations, then read the results. Every change returns size, watertight and issues for the object: read them instead of assuming.",
-            "Block out with primitives first (box, cylinder, lathe for anything round, prism for any flat outline, tube for anything that follows a path). Get sizes and positions right before adding detail.",
+            "With a reference picture the first operation is `blockout`: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a guide with the picture's exact outline, lists the picture's parts with colours and sizes in model units, and renders the guide beside the reference. Take every proportion from it instead of estimating by eye.",
+            "Boxes, spheres and cylinders are for blocking out only. Give every part the eye lands on real form before export: an outline (`prism`, `lathe`, `tube` with `radii`, `trace`), `bevel`, `taper`/`bend`/`twist`, `subdivide` + `sculpt`, `displace`, `inset` + `extrude`. The steps are in {\"op\":\"guide\",\"topic\":\"detail\"}; `review` and `export` tell you when a model is still mostly plain shapes.",
             "Place parts with `align` rather than computing coordinates: {\"op\":\"align\",\"object\":\"lid\",\"to\":\"body\",\"x\":\"center\",\"y\":\"center\",\"z\":\"outside_max\"}. Use a small negative `gap` when the parts will be fused.",
             "Select faces by meaning, not by id: face names such as \"top\" or \"side\" on primitives, {\"side\":\"+z\",\"extreme\":true}, or a box query. Preview a selection before using it: {\"op\":\"render\",\"object\":\"body\",\"highlight\":\"top\"}.",
             "State what done means early with `spec` (sizes, watertight, triangle budget, reference match). Each later result then reports which checks pass.",
@@ -459,6 +466,18 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Check thickness and internal shape with a cross-section: {\"op\":\"render\",\"section\":{\"axis\":\"y\",\"at\":0}} or `section` for the cut's area and outline.",
             "After booleans the faces are n-gons, which is fine. Run `triangulate` only if the target needs triangles.",
         ],
+        "detail" => &[
+            "Work in three passes and look at a render after each. Pass 1, big shapes: the silhouette from front and side matches the reference (`blockout` guide, `reference`, `render` with \"beside\"). Pass 2, forms: each part gets its own shape. Pass 3, surface: edges, grooves, texture. Do not start pass 3 while pass 1 is off.",
+            "Replace, do not decorate. A box that should be a car body becomes a `prism` of its side outline; a cylinder that should be a leg becomes a `tube` with `radii` that swell at the calf and narrow at the ankle; a ball that should be a head becomes a `lathe` of the head's profile or an inflated `trace` region. One well-shaped part beats five primitives stuck together.",
+            "Nothing made by people or nature has a razor edge or a perfectly straight side. `bevel` hard edges (segments 2 for a rounded look), `taper` limbs and posts, `bend` or `twist` anything that sags, leans or grows.",
+            "Connect what is connected in real life. Parts that merely poke through each other look like a toy kit. {\"op\":\"fuse\",\"objects\":[\"torso\",\"arm_*\",\"leg_*\",\"head\"],\"name\":\"body\",\"blend\":0.04} melts them into one skin with rounded joints and keeps each part's colour. It previews first: open the before-and-after picture it returns, keep it with \"apply\": true only if the bottom row looks better. Good for bodies, creatures, trunks with branches and roots, soft bodywork; wrong for crisp buildings, crates and anything with thin parts. For hard parts use boolean union instead.",
+            "Soft forms: `subdivide` (levels 1 or 2, smooth) so there are vertices to move, then `sculpt`. Bulge: {\"op\":\"sculpt\",\"object\":\"head\",\"at\":[0.07,-0.1,1.5],\"radius\":0.06,\"strength\":0.02,\"mirror\":\"x\"} for cheeks. Groove or fold: a `path` with negative strength, for cloth folds, bark furrows, panel seams, the line between lips. Ridge: a `path` with positive strength then mode \"pinch\", for brows, a nose bridge, knuckles, roots.",
+            "Faces and hands decide whether a character reads as a toy. A face needs at least: brow ridge, eye sockets pushed in, a nose that sticks out, a mouth line, cheeks, ears. A hand needs a palm and fingers that taper. Hair is locks with direction (`tube` with `radii` along the flow, or sculpted ridges), not a cap of balls.",
+            "Hard surfaces: `inset` then `extrude` for panels, door lines, window frames and trim; boolean cuts for vents, arches and wheel wells; a `sculpt` flatten or dent for wear. Repeated detail (tiles, planks, tread, rivets) comes from `array`, `radial_array`, `repeat` and `scatter` of one well-made piece.",
+            "Rough natural surfaces: `displace` at a small strength after subdividing (bark, stone, soil), then a few `sculpt` grooves where the reference shows the big ones.",
+            "Colour detail the geometry cannot carry: `project_texture` paints the reference onto the parts seen from that side; `draw_texture` makes decals, stripes and leaf cards.",
+            "Check close up: {\"op\":\"render\",\"focus\":[\"head\"],\"views\":[\"front\",\"right\"]} zooms on a part. Stop adding when a close-up beside the reference no longer shows an obvious difference in shape.",
+        ],
         "organic" => &[
             "Start from an icosphere (even triangles) or a subdivided box (all quads), not a UV sphere, when you will displace or sculpt-like deform.",
             "Rough the form by combining overlapping spheres, capsules and tubes, then fuse them: boolean union, or `remesh` to rebuild everything as one even skin (it also removes hidden interior faces).",
@@ -467,6 +486,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "If the density matters, `optimize` at the end tries several methods and reports how far each strays from the original; you choose whether to apply one or keep it as a separate copy.",
         ],
         "from_reference" => &[
+            "Always begin with {\"op\":\"blockout\",\"image\":\"ref.png\",\"height\":1.7}: one call gives the outline guide, the painted picture on it, the part map with sizes and colours, and a render beside the reference. The steps below are what it is made of and how to go further.",
             "Organic subject (character, creature, plant) from one front picture: {\"op\":\"trace\",\"image\":\"ref.png\",\"mode\":\"inflate\",\"height\":1.7,\"name\":\"body\"} puffs the outline into a rounded solid whose front outline matches the picture exactly. Then {\"op\":\"project_texture\",\"object\":\"body\",\"image\":\"ref.png\"} paints the picture onto it. That gives a recognisable base in two operations; spend the rest of the effort on depth: scale thickness along Y, add or replace parts that stick out (nose, hair, feet, hands, a snout), and check from the side.",
             "See what parts the picture has: {\"op\":\"segment\",\"image\":\"ref.png\",\"height\":1.7} lists its colour areas with colour, position and size in model units and writes a numbered map. Build chosen areas as their own inflated part with `trace` \"region\": [ids], or all of them with \"parts\": true, then layer them (move a belt or boots slightly forward, scale them thicker).",
             "A projected picture is right from the front only: the back shows it mirrored and the rim shows streaks. For parts seen from all sides (hair, a hat, a backpack) model them separately with plain colours, or project a second picture from that side.",

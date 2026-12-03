@@ -342,7 +342,7 @@ fn op_hull(s: &mut Session, a: &Args) -> R {
 // ------------------------------------------------------------------ object
 
 /// 'object' or 'objects'; a name ending in * matches every object that starts with the part before it.
-fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnError> {
+pub(crate) fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnError> {
     let given = match (a.str("object")?, a.strings("objects")?) {
         (Some(o), None) => vec![o.to_string()],
         (None, Some(l)) if !l.is_empty() => l,
@@ -1354,6 +1354,9 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         v["warnings"] = json!(warnings);
         v["note"] = json!("the file was written, but these objects have problems; run `inspect` for details and fixes");
     }
+    if let Some(d) = h3::detail_note(s) {
+        v["detail"] = d;
+    }
     Ok(v)
 }
 
@@ -1498,6 +1501,17 @@ pub static OPS: &[OpDef] = &[
         opt("name", "string", "auto", "Name of the result."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
     ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
+    op!("blockout", "create", h3::op_blockout, reads, "START HERE when there is a reference picture. One call builds a guide with the picture's exact front outline (inflated into a rounded solid and painted with the picture), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
+        req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
+        opt("height", "number", "1", "Height of the subject in model units."),
+        opt("name", "string", "guide", "Name of the guide object. Its files are <name>_start.png and <name>_parts.png."),
+        opt("colors", "integer", "6", "How many colour groups the part map looks for."),
+        opt("min_area", "number", "0.012", "Smallest part, as a share of the subject. Smaller specks merge into a neighbour."),
+        opt("puff", "number", "1", "Thickness of the guide front to back. Below 1 is flatter."),
+        opt("depth", "number", "none", "Cap on the guide's thickness in model units."),
+        opt("resolution", "integer", "90", "Grid cells along the longer side: higher follows the outline more closely and costs triangles."),
+        opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject."),
+    ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
         opt("front", "string", "none", "Image seen from the front (looking along +Y)."),
         opt("right", "string", "none", "Image seen from the right side (looking along -X)."),
@@ -1641,6 +1655,28 @@ pub static OPS: &[OpDef] = &[
         opt("octaves", "integer", "3", "Layers of detail, 1 to 8."),
         opt("seed", "integer", "0", "Different seeds give different patterns; the same seed always gives the same result."),
     ], r#"{"op":"displace","object":"rock","strength":0.15,"scale":0.6,"seed":7}"#),
+    op!("fuse", "edit", h3::op_fuse, mutates, "Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks: an arm flows into the shoulder, a branch into the trunk, a fender into the body. Use it instead of leaving parts poking through each other, for subjects that are one continuous thing in real life. It is not always right (it softens crisp edges and thin parts), so it previews first: by default it changes nothing and returns a before-and-after picture; run it again with \"apply\": true to keep the result. Each part's colour is kept on its area of the skin.", [
+        opt("objects", "string[]", "none", "Closed, overlapping parts to fuse. A name ending in * takes every object that starts that way."),
+        opt("object", "string", "none", "A single object: rebuilds it as one skin (fuses its own overlapping shells)."),
+        opt("name", "string", "first object", "Name of the fused object."),
+        opt("blend", "number", "3 voxels", "How far the joints are rounded, in model units. 0 gives a crisp union; larger gives soft, clay-like transitions."),
+        opt("resolution", "integer", "96", "Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles."),
+        opt("smooth", "integer", "2", "Relaxation passes on the result."),
+        opt("keep_colors", "boolean", "true", "Keep each part's colour on the fused skin (stored in a small palette texture)."),
+        opt("keep_sources", "boolean", "false", "Keep the original parts as well."),
+        opt("apply", "boolean", "false", "Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result."),
+        opt("path", "string", "<name>_fuse_preview.png", "Where the before-and-after picture goes."),
+    ], r#"{"op":"fuse","objects":["torso","arm_*","leg_*","neck","head"],"name":"body","blend":0.04}"#),
+    op!("sculpt", "edit", h3::op_sculpt, mutates, "Soft brush for detail on any surface: a bulge, dent, fold, groove, ridge, cheek, knuckle, bark furrow or dented panel. Moves the vertices near a spot or along a stroke, fading out smoothly at the radius. Needs enough vertices under the brush: subdivide first.", [
+        OBJ,
+        opt("at", "vec3", "none", "One spot on or near the surface."),
+        opt("path", "vec3[]", "none", "A stroke through several points, for grooves, folds, ridges and seams."),
+        req("radius", "number", "Brush size in model units."),
+        opt("mode", "string", "inflate", "inflate (out along the surface normal; negative strength dents and grooves), push (along `direction`), pinch (pull toward the stroke: sharpens a ridge or crease), smooth (soften) or flatten."),
+        opt("strength", "number", "0.3 x radius", "Distance moved at the centre of the brush, in model units. For smooth, flatten and pinch it is an amount from 0 to 1."),
+        opt("direction", "vec3", "none", "Direction for mode push."),
+        opt("mirror", "string", "none", "\"x\", \"y\" or \"z\": repeat the stroke mirrored across that axis, for symmetric subjects."),
+    ], r#"{"op":"sculpt","object":"trunk","path":[[0.3,-0.4,0.2],[0.25,-0.42,1.2]],"radius":0.08,"strength":-0.05}"#),
     op!("twist", "edit", op_twist, mutates, "Twist the mesh around an axis, progressively along its length.", [OBJ, req("angle", "number", "Total twist in degrees from one end to the other."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"twist","object":"column","angle":90}"#),
     op!("taper", "edit", op_taper, mutates, "Scale the cross-section progressively along an axis.", [OBJ, req("factor", "number", "Scale at the far end of the axis; the near end stays at 1. 0 comes to a point."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"taper","object":"leg","factor":0.5}"#),
     op!("bend", "edit", op_bend, mutates, "Bend the mesh into an arc along an axis. Needs subdivisions along that axis to look smooth.", [OBJ, req("angle", "number", "Total bend in degrees."), AXIS_Z], r#"{"op":"bend","object":"pipe","angle":90}"#),
@@ -1906,6 +1942,7 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
         let create: Vec<String> = CREATE_PARAMS.iter().map(|p| format!("{}?", p.name)).collect();
         let _ = writeln!(out, "\nEvery CREATE operation also takes: {}", create.join(", "));
         let _ = writeln!(out, "Full parameters and an example: kiln ops NAME [NAME...]   Face selections: kiln ops selection   Playbooks: kiln do '{{\"op\":\"guide\"}}'");
+        let _ = writeln!(out, "\n{START}");
         return Ok(out);
     }
     for n in names {
@@ -1958,4 +1995,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
+pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a guide with the picture's exact outline, the picture's parts with sizes and colours, and a render beside the reference. Fit everything to it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

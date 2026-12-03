@@ -713,3 +713,509 @@ pub fn op_repeat(s: &mut Session, a: &Args) -> R {
     Ok(json!({"op": "repeat", "passes": count, "steps": steps, "last_result": last,
         "note": "each step is recorded as its own operation. Inside the ops, \"$i\" is the pass number from 0, \"$t\" runs 0 to 1, \"=expr\" does arithmetic (sin and cos take degrees) and \"${i}\" inserts into names"}))
 }
+
+// ------------------------------------------------------------------ start from a picture
+
+/// One call that turns a reference picture into a starting point: an inflated, painted
+/// guide with the picture's exact front outline, a numbered part map, and a first render.
+pub fn op_blockout(s: &mut Session, a: &Args) -> R {
+    let mark = s.mark();
+    let r = blockout_steps(s, a);
+    if r.is_err() {
+        s.rollback(mark);
+    }
+    r
+}
+
+fn blockout_steps(s: &mut Session, a: &Args) -> R {
+    let image = a.str_req("image")?.to_string();
+    let height = a.pos("height", 1.0)?;
+    let name = a.str("name")?.unwrap_or("guide").to_string();
+    let step = |s: &mut Session, mut op: Value| -> R {
+        if let Some(t) = a.get("threshold") {
+            op["threshold"] = t.clone();
+        }
+        s.exec(&op)
+    };
+    let mut tr = json!({"op": "trace", "image": image, "mode": "inflate", "height": height, "name": name, "replace": true});
+    for k in ["puff", "depth", "resolution"] {
+        if let Some(v) = a.get(k) {
+            tr[k] = v.clone();
+        }
+    }
+    let built = step(s, tr)?;
+    step(s, json!({"op": "project_texture", "object": name, "image": image}))?;
+    let mut sg = json!({"op": "segment", "image": image, "height": height, "path": format!("{name}_parts.png")});
+    for k in ["colors", "min_area"] {
+        if let Some(v) = a.get(k) {
+            sg[k] = v.clone();
+        }
+    }
+    let seg = step(s, sg)?;
+    let info = s.exec(&json!({"op": "reference_info", "image": image, "bands": 8})).ok();
+    let pic = s.exec(&json!({"op": "render", "objects": [name], "beside": image, "views": ["front", "right", "iso"], "size": 384, "path": format!("{name}_start.png")}))?;
+    let mut v = json!({
+        "op": "blockout", "guide": name, "result": built["result"],
+        "picture": pic["path"], "parts_map": seg["path"], "parts": seg["regions"],
+        "how_to_use": [
+            format!("Open `picture` now. '{name}' has the reference's exact front outline, {height} tall, standing on z = 0 and centred on x = 0, with the picture painted on it. It is your template for every proportion: no size in the model should be guessed from here on."),
+            "`parts` lists each coloured area of the picture with its colour and its extent in model units (x across, z up); `parts_map` shows the numbers. Read the position, size and colour of each part from there.",
+            format!("Organic subject seen from the front (character, creature, tree, plant): keep building ON the guide. Split it into real parts with {{\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[ids],\"height\":{height}}} per part or \"parts\": true for all, give each part its true depth (`transform` scale on Y, `sculpt`), then add what a front view cannot show: nose, hair volume, feet pointing forward, the back."),
+            format!("Hard subject or a three-quarter view (vehicle, building, prop): use the guide for proportions and colours only. Build the parts properly (prism outlines, lathe, boolean cuts, bevels), compare with {{\"op\":\"render\",\"beside\":...}}, then delete '{name}' before export."),
+            "Then work down the detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}. A model made of untouched boxes, spheres and cylinders is a blockout, not a finished asset.",
+        ],
+    });
+    if let Some(i) = info {
+        for k in ["aspect", "width_to_height", "bands", "symmetry"] {
+            if let Some(x) = i.get(k) {
+                v["measurements"][k] = x.clone();
+            }
+        }
+    }
+    Ok(v)
+}
+
+// ------------------------------------------------------------------ sculpt
+
+fn seg_dist(p: glam::DVec3, a: glam::DVec3, b: glam::DVec3) -> f64 {
+    let ab = b - a;
+    let t = if ab.length_squared() < 1e-18 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+    (p - (a + ab * t)).length()
+}
+
+/// Soft brush: moves the vertices near a point or along a stroke, fading to nothing at the radius.
+pub fn op_sculpt(s: &mut Session, a: &Args) -> R {
+    use glam::DVec3;
+    let name = a.str_req("object")?.to_string();
+    let radius = a.pos("radius", 0.0)?;
+    if radius <= 0.0 {
+        return Err(err("E_MISSING_PARAM", "sculpt: 'radius' is required and must be above 0"));
+    }
+    let mode = a.str("mode")?.unwrap_or("inflate");
+    if !["inflate", "push", "pinch", "smooth", "flatten"].contains(&mode) {
+        return Err(err("E_PARAM", format!("sculpt: unknown mode '{mode}'. Use inflate, push, pinch, smooth or flatten")));
+    }
+    let pt = |v: &Value| -> Option<DVec3> { crate::session::parse_vec3(v) };
+    let mut path: Vec<DVec3> = match (a.get("at"), a.get("path")) {
+        (Some(p), None) => vec![pt(p).ok_or_else(|| err("E_PARAM", "sculpt: 'at' must be [x, y, z]"))?],
+        (None, Some(Value::Array(l))) if !l.is_empty() => l.iter().map(|p| pt(p).ok_or_else(|| err("E_PARAM", "sculpt: 'path' must be a list of [x, y, z] points"))).collect::<Result<_, _>>()?,
+        _ => return Err(err("E_MISSING_PARAM", "sculpt: give 'at' (one spot) or 'path' (a stroke through several points)")),
+    };
+    if path.len() == 1 {
+        path.push(path[0]);
+    }
+    let strength = a.num_or("strength", if mode == "smooth" || mode == "flatten" { 0.7 } else { radius * 0.3 })?;
+    let dir = a.vec3("direction")?.map(|d| d.normalize_or_zero());
+    if mode == "push" && dir.map_or(true, |d| d == DVec3::ZERO) {
+        return Err(err("E_MISSING_PARAM", "sculpt: mode \"push\" needs 'direction': [x, y, z]"));
+    }
+    let mirror = match a.str("mirror")? {
+        None => None,
+        Some("x") => Some(0),
+        Some("y") => Some(1),
+        Some("z") => Some(2),
+        Some(o) => return Err(err("E_PARAM", format!("sculpt: mirror must be \"x\", \"y\" or \"z\", got \"{o}\""))),
+    };
+    let flip = |p: DVec3, ax: usize| -> DVec3 {
+        let mut q = p;
+        q[ax] = -q[ax];
+        q
+    };
+    let mut strokes: Vec<(Vec<DVec3>, Option<DVec3>)> = vec![(path.clone(), dir)];
+    if let Some(ax) = mirror {
+        strokes.push((path.iter().map(|p| flip(*p, ax)).collect(), dir.map(|d| flip(d, ax))));
+    }
+    let mut m = s.mesh(&name)?.clone();
+    let mut moved = 0usize;
+    for (stroke, dir) in &strokes {
+        let normals = m.vertex_normals();
+        let weight = |p: DVec3| -> f64 {
+            let d = stroke.windows(2).map(|w| seg_dist(p, w[0], w[1])).fold(f64::INFINITY, f64::min);
+            if d >= radius { 0.0 } else { (1.0 - (d / radius).powi(2)).powi(2) }
+        };
+        let w: Vec<f64> = m.positions.iter().map(|p| weight(*p)).collect();
+        let hit = w.iter().filter(|x| **x > 0.0).count();
+        moved = moved.max(hit);
+        if hit == 0 {
+            continue;
+        }
+        match mode {
+            "inflate" => {
+                for i in 0..m.positions.len() {
+                    m.positions[i] += normals[i] * (strength * w[i]);
+                }
+            }
+            "push" => {
+                let d = dir.unwrap();
+                for i in 0..m.positions.len() {
+                    m.positions[i] += d * (strength * w[i]);
+                }
+            }
+            "pinch" => {
+                // Pull toward the stroke line: sharpens a ridge or tightens a groove.
+                for i in 0..m.positions.len() {
+                    if w[i] > 0.0 {
+                        let p = m.positions[i];
+                        let near = stroke
+                            .windows(2)
+                            .map(|s2| {
+                                let ab = s2[1] - s2[0];
+                                let t = if ab.length_squared() < 1e-18 { 0.0 } else { ((p - s2[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+                                s2[0] + ab * t
+                            })
+                            .min_by(|x, y| (p - *x).length().partial_cmp(&(p - *y).length()).unwrap())
+                            .unwrap();
+                        m.positions[i] = p + (near - p) * (strength.clamp(-1.0, 1.0) * w[i] * 0.6);
+                    }
+                }
+            }
+            _ => {
+                // smooth: toward the neighbours' average. flatten: onto the brush's average plane.
+                let k = strength.clamp(0.0, 1.0);
+                if mode == "smooth" {
+                    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); m.positions.len()];
+                    for f in m.faces() {
+                        for j in 0..f.len() {
+                            let (x, y) = (f[j], f[(j + 1) % f.len()]);
+                            nb[x as usize].push(y);
+                            nb[y as usize].push(x);
+                        }
+                    }
+                    for _ in 0..4 {
+                        let old = m.positions.clone();
+                        for i in 0..old.len() {
+                            if w[i] > 0.0 && !nb[i].is_empty() {
+                                let avg = nb[i].iter().map(|j| old[*j as usize]).sum::<DVec3>() / nb[i].len() as f64;
+                                m.positions[i] = old[i] + (avg - old[i]) * (k * w[i]);
+                            }
+                        }
+                    }
+                } else {
+                    let tot: f64 = w.iter().sum();
+                    let c = m.positions.iter().zip(&w).map(|(p, x)| *p * *x).sum::<DVec3>() / tot;
+                    let n = (normals.iter().zip(&w).map(|(n, x)| *n * *x).sum::<DVec3>()).normalize_or_zero();
+                    for i in 0..m.positions.len() {
+                        if w[i] > 0.0 {
+                            let p = m.positions[i];
+                            m.positions[i] = p - n * ((p - c).dot(n) * k * w[i]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if moved == 0 {
+        let (lo, hi) = m.bbox().unwrap_or((DVec3::ZERO, DVec3::ZERO));
+        return Err(err("E_NO_OP", format!("sculpt: no vertex of '{name}' is within {radius} of the stroke")).hint(format!("the object spans {:?} to {:?}; put the stroke on its surface or raise `radius`", lo.to_array().map(|x| (x * 1000.0).round() / 1000.0), hi.to_array().map(|x| (x * 1000.0).round() / 1000.0))));
+    }
+    *s.mesh_mut(&name)? = m;
+    let mut extra = json!({"vertices_moved": moved, "mode": mode});
+    if moved < 12 {
+        extra["hint"] = json!("only a few vertices are inside the brush, so the shape will look faceted or barely change: `subdivide` the object (or build it with more segments) so the brush has something to move");
+    }
+    crate::handlers::done(s, a, &name, extra)
+}
+
+/// How much of the build so far is untouched basic shapes. Read from the operation log.
+pub fn detail_note(s: &Session) -> Option<Value> {
+    const PLAIN: &[&str] = &["box", "sphere", "icosphere", "cylinder", "cone", "capsule", "torus"];
+    const SHAPING: &[&str] = &["prism", "lathe", "tube", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
+    fn walk(v: &Value, plain: &mut usize, shaped: &mut usize, sculpt: &mut usize) {
+        let Some(op) = v.get("op").and_then(|o| o.as_str()) else { return };
+        if op == "reset" {
+            (*plain, *shaped, *sculpt) = (0, 0, 0);
+        } else if PLAIN.contains(&op) {
+            *plain += 1;
+        } else if SHAPING.contains(&op) {
+            *shaped += 1;
+            if matches!(op, "sculpt" | "displace" | "project_texture" | "bevel") {
+                *sculpt += 1;
+            }
+        }
+        if let Some(inner) = v.get("ops").and_then(|o| o.as_array()) {
+            for i in inner {
+                walk(i, plain, shaped, sculpt);
+            }
+        }
+    }
+    let (mut plain, mut shaped, mut fine) = (0, 0, 0);
+    for e in &s.log {
+        walk(e, &mut plain, &mut shaped, &mut fine);
+    }
+    let total = plain + shaped;
+    if plain < 6 || plain * 10 < total * 6 {
+        return None;
+    }
+    Some(json!({
+        "plain_primitives": plain, "shaping_operations": shaped,
+        "message": format!("{plain} of the {total} building steps are plain boxes, spheres, cylinders, cones or capsules left as they came. That reads as a toy blockout, not a finished asset."),
+        "do_next": "pick the 3 to 5 parts the eye lands on first and give each real form: an outline (`prism`, `lathe`, `tube` with `radii`, or `trace` from the picture) instead of a box or ball; `bevel` hard edges; `taper`, `bend` or `twist` straight parts; `fuse` parts that are one thing in real life into a single skin; `subdivide` then `sculpt` for bulges, folds and grooves; `displace` for rough surfaces; `inset` and `extrude` for panels and trim. See {\"op\":\"guide\",\"topic\":\"detail\"}",
+    }))
+}
+
+// ------------------------------------------------------------------ fuse
+
+/// Melt several overlapping parts into one continuous skin, with rounded joints where they meet.
+pub fn op_fuse(s: &mut Session, a: &Args) -> R {
+    use crate::bvh::Bvh;
+    use crate::remesh::{surface_nets_with, Grid};
+    use glam::DVec3;
+    let names = crate::handlers::group_names(s, a)?;
+    let res = a.int_or("resolution", 96)?.clamp(16, 260) as usize;
+    let keep_colors = a.bool_or("keep_colors", true)?;
+    let keep_sources = a.bool_or("keep_sources", false)?;
+    let smooth = a.int_or("smooth", 2)?.min(10);
+    let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+    for n in &names {
+        if let Some((l, h)) = s.mesh(n)?.bbox() {
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+    }
+    let ext = hi - lo;
+    if !(ext.max_element() > 0.0) {
+        return Err(err("E_GEOMETRY", "fuse: the objects have no size"));
+    }
+    let cell = ext.max_element() / res as f64;
+    let blend = a.num_or("blend", cell * 3.0)?.max(0.0);
+    // Parts thinner than two cells would vanish in the grid; they stay as they are.
+    let (mut used, mut thin, mut open): (Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![]);
+    for n in &names {
+        let m = s.mesh(n)?;
+        let (l, h) = m.bbox().unwrap_or((DVec3::ZERO, DVec3::ZERO));
+        if !s.report(n, false)?.watertight {
+            open.push(n.clone());
+        } else if (h - l).min_element() < cell * 2.0 {
+            thin.push(n.clone());
+        } else {
+            used.push(n.clone());
+        }
+    }
+    if used.is_empty() {
+        return Err(err("E_GEOMETRY", "fuse: none of the objects can be fused").hint(format!("parts must be closed solids at least {:.4} thick at this resolution; raise `resolution` for thinner parts", cell * 2.0)));
+    }
+    let out_name = a.str("name")?.map(|n| n.to_string()).unwrap_or_else(|| used[0].clone());
+    if !used.contains(&out_name) && s.scene.index(&out_name).is_some() {
+        return Err(err("E_EXISTS", format!("fuse: an object named '{out_name}' already exists and is not one of the fused parts")));
+    }
+    let pad = (blend / cell).ceil() as usize + 3;
+    let origin = lo - DVec3::splat(cell * pad as f64);
+    let n = [(ext.x / cell).ceil() as usize + 2 * pad + 1, (ext.y / cell).ceil() as usize + 2 * pad + 1, (ext.z / cell).ceil() as usize + 2 * pad + 1];
+    if n[0] * n[1] * n[2] > 40_000_000 {
+        return Err(err("E_PARAM", "fuse: the grid would be too large").hint("lower `resolution` or `blend`"));
+    }
+    let mut g = Grid::new(n, origin, cell);
+    let far = 1e9f32;
+    let mut field = vec![far; n[0] * n[1] * n[2]];
+    let k = blend as f32;
+    let reach = blend + cell * 2.0;
+    let mut bvhs: Vec<Bvh> = Vec::new();
+    let mut looks: Vec<[f32; 3]> = Vec::new();
+    for name in &used {
+        let m = s.mesh(name)?;
+        let bvh = Bvh::build(m);
+        let (l, h) = m.bbox().unwrap();
+        let node_lo = |v: f64, o: f64| (((v - reach - o) / cell).floor().max(0.0)) as usize;
+        let node_hi = |v: f64, o: f64, cap: usize| ((((v + reach - o) / cell).ceil()) as usize).min(cap - 1);
+        let (i0, j0, k0) = (node_lo(l.x, origin.x), node_lo(l.y, origin.y), node_lo(l.z, origin.z));
+        let (i1, j1, k1) = (node_hi(h.x, origin.x, n[0]), node_hi(h.y, origin.y, n[1]), node_hi(h.z, origin.z, n[2]));
+        let jit = DVec3::new(0.0, cell * 3.7e-5, cell * 6.1e-5);
+        for kk in k0..=k1 {
+            for j in j0..=j1 {
+                // Inside test by winding along X, as in remesh.
+                let o = g.node(0, j, kk) + jit - DVec3::X * cell;
+                let hits = bvh.ray_all(o, DVec3::X);
+                let (mut hix, mut wind) = (0usize, 0i32);
+                for i in 0..=i1 {
+                    let t = (i as f64 + 1.0) * cell;
+                    while hix < hits.len() && hits[hix].0 < t {
+                        wind += if hits[hix].1 { 1 } else { -1 };
+                        hix += 1;
+                    }
+                    if i < i0 {
+                        continue;
+                    }
+                    let p = g.node(i, j, kk);
+                    let d = bvh.closest(p).map_or(far as f64, |h| h.dist);
+                    let sd = if wind != 0 { -d } else { d } as f32;
+                    let id = g.idx(i, j, kk);
+                    let cur = field[id];
+                    field[id] = if k > 0.0 && cur < far * 0.5 {
+                        let hh = (k - (cur - sd).abs()).max(0.0) / k;
+                        cur.min(sd) - hh * hh * k * 0.25
+                    } else {
+                        cur.min(sd)
+                    };
+                }
+            }
+        }
+        bvhs.push(bvh);
+        let ix = s.scene.index(name).unwrap();
+        looks.push(s.scene.color_of(ix));
+    }
+    for (i, f) in field.iter().enumerate() {
+        g.inside[i] = *f < 0.0;
+    }
+    let sample = |p: DVec3| -> bool {
+        let q = (p - origin) / cell;
+        let (i, j, kk) = ((q.x.floor().max(0.0) as usize).min(n[0] - 2), (q.y.floor().max(0.0) as usize).min(n[1] - 2), (q.z.floor().max(0.0) as usize).min(n[2] - 2));
+        let (fx, fy, fz) = ((q.x - i as f64).clamp(0.0, 1.0) as f32, (q.y - j as f64).clamp(0.0, 1.0) as f32, (q.z - kk as f64).clamp(0.0, 1.0) as f32);
+        let at = |a: usize, b: usize, c: usize| field[(c * n[1] + b) * n[0] + a].min(1e3);
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let x00 = lerp(at(i, j, kk), at(i + 1, j, kk), fx);
+        let x10 = lerp(at(i, j + 1, kk), at(i + 1, j + 1, kk), fx);
+        let x01 = lerp(at(i, j, kk + 1), at(i + 1, j, kk + 1), fx);
+        let x11 = lerp(at(i, j + 1, kk + 1), at(i + 1, j + 1, kk + 1), fx);
+        lerp(lerp(x00, x10, fy), lerp(x01, x11, fy), fz) < 0.0
+    };
+    let mut m = surface_nets_with(&g, Some(&sample));
+    if m.num_faces() == 0 {
+        return Err(err("E_GEOMETRY", "fuse: nothing came out; the objects enclose no volume"));
+    }
+    // Away from the joints the skin goes back onto the original surfaces, so detail survives.
+    let snap = |m: &mut Mesh| {
+        for p in &mut m.positions {
+            let mut best: Option<crate::bvh::Hit> = None;
+            let mut second = f64::INFINITY;
+            for b in &bvhs {
+                if let Some(h) = b.closest(*p) {
+                    match &best {
+                        Some(x) if x.dist <= h.dist => second = second.min(h.dist),
+                        Some(x) => {
+                            second = second.min(x.dist);
+                            best = Some(h);
+                        }
+                        None => best = Some(h),
+                    }
+                }
+            }
+            if let Some(h) = best {
+                if h.dist < cell * 1.8 && second > blend.max(cell * 1.5) {
+                    *p = h.point;
+                }
+            }
+        }
+    };
+    snap(&mut m);
+    for _ in 0..smooth {
+        crate::ops::smooth(&mut m, 1, 0.5, false);
+        snap(&mut m);
+    }
+    // Colours: each face takes the colour of the part it lies on, stored in a small palette texture.
+    let mut palette: Vec<[f32; 3]> = Vec::new();
+    for c in &looks {
+        if !palette.iter().any(|p| p == c) {
+            palette.push(*c);
+        }
+    }
+    let colored = keep_colors && palette.len() > 1;
+    let mut tex_path = None;
+    if colored {
+        let block = 8usize;
+        let cols = palette.len();
+        let mut img = crate::render::Image { width: (cols * block) as u32, height: block as u32, rgb: vec![0; cols * block * block * 3] };
+        for y in 0..block {
+            for (ci, c) in palette.iter().enumerate() {
+                for x in 0..block {
+                    let o = (y * cols * block + ci * block + x) * 3;
+                    for ch in 0..3 {
+                        img.rgb[o + ch] = (c[ch].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+            }
+        }
+        let mut uvs = Vec::with_capacity(m.corners.len());
+        for f in 0..m.num_faces() {
+            let c = m.face_centroid(f);
+            let mut best = (f64::INFINITY, 0usize);
+            for (bi, b) in bvhs.iter().enumerate() {
+                if let Some(h) = b.closest(c) {
+                    if h.dist < best.0 {
+                        best = (h.dist, bi);
+                    }
+                }
+            }
+            let ci = palette.iter().position(|p| *p == looks[best.1]).unwrap_or(0);
+            let u = (ci as f32 + 0.5) / cols as f32;
+            for _ in 0..m.face(f).len() {
+                uvs.push([u, 0.5]);
+            }
+        }
+        m.uvs = uvs;
+        let dir = s.base_dir.join("kiln_textures");
+        let file = dir.join(format!("{out_name}_colors.png"));
+        let png = img.to_png().map_err(|e| err("E_IO", e))?;
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, &png)).map_err(|e| err("E_IO", format!("fuse: cannot write {}: {e}", file.display())))?;
+        tex_path = Some(file);
+    }
+    let tris = m.num_triangles();
+    let apply = a.bool_or("apply", false)?;
+    let mark = s.mark();
+    let tris_before: usize = names.iter().filter_map(|n| s.mesh(n).ok()).map(|m| m.num_triangles()).sum();
+    let preview = s.resolve(a.str("path")?.unwrap_or(&format!("{out_name}_fuse_preview.png")));
+    let tmp = preview.with_extension("before.png");
+    let shot = |s: &mut Session, objects: &[String], path: &std::path::Path| -> R {
+        s.exec(&json!({"op": "render", "objects": objects, "views": ["front", "iso"], "size": 380, "issues": false, "axes": false, "path": path.to_string_lossy()}))
+    };
+    shot(s, &names, &tmp)?;
+    if !keep_sources {
+        s.scene.objects.retain(|(n, _)| *n == out_name || !used.contains(n));
+    }
+    s.add(Some(&out_name), "fuse", m, Some(palette[0]), true)?;
+    let ix = s.scene.index(&out_name).unwrap();
+    s.scene.objects[ix].1.shade = Some(60.0);
+    let mut mat = crate::material::Material::default();
+    if let Some(p) = &tex_path {
+        mat.texture = crate::material::Texture::load(p).ok().map(Arc::new);
+    }
+    s.scene.objects[ix].1.mat = mat;
+    // Before on top, after below, in one picture.
+    let mut after_set: Vec<String> = vec![out_name.clone()];
+    after_set.extend(thin.iter().chain(open.iter()).filter(|n| **n != out_name).cloned());
+    shot(s, &after_set, &preview)?;
+    let load = |p: &std::path::Path| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| imgcmp::load(&b));
+    if let (Ok(top), Ok(bot)) = (load(&tmp), load(&preview)) {
+        let w = top.w.max(bot.w);
+        let mut img = crate::render::Image { width: w as u32, height: (top.h + bot.h + 6) as u32, rgb: vec![255; w * (top.h + bot.h + 6) * 3] };
+        for (pic, y0) in [(&top, 0usize), (&bot, top.h + 6)] {
+            for y in 0..pic.h {
+                for x in 0..pic.w {
+                    let o = ((y0 + y) * w + x) * 3;
+                    img.rgb[o..o + 3].copy_from_slice(&pic.px[y * pic.w + x][..3]);
+                }
+            }
+        }
+        if let Ok(png) = img.to_png() {
+            let _ = std::fs::write(&preview, png);
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let judge = json!({
+        "picture": preview.to_string_lossy(),
+        "how_to_read": "top row: the separate parts as they are now. Bottom row: the fused skin. Same views, same scale",
+        "triangles_before": tris_before, "triangles_after": tris,
+        "good_when": "the subject is one continuous thing in real life: a body with limbs, a creature, a tree trunk with branches and roots, a hand with fingers, clay-like or cast shapes, soft bodywork. Joints flow into each other and nothing pokes through",
+        "bad_when": "the bottom row lost something the top row had: crisp edges or flat panels went soft (buildings, crates, machined parts), small or thin parts melted or vanished, or parts that are separate in real life got welded (a belt on a tunic is fine, a wheel to a car body is not). Then fuse fewer parts, lower `blend`, raise `resolution`, or leave them separate",
+    });
+    if !apply {
+        s.rollback(mark);
+        return Ok(json!({
+            "op": "fuse", "applied": false, "would_fuse": used, "name": out_name, "voxel_size": r4(cell), "blend": r4(blend),
+            "left_as_they_were_too_thin": thin, "left_as_they_were_not_closed": open,
+            "preview": judge,
+            "next": "nothing has changed yet. Open the picture and decide. To keep the fused result, run the same operation with \"apply\": true; to try other settings, change `blend`, `resolution` or the list of objects and preview again",
+        }));
+    }
+    let mut extra = json!({
+        "applied": true, "preview": judge,
+        "fused": used, "triangles": tris, "voxel_size": r4(cell), "blend": r4(blend), "colors_kept": if colored { palette.len() } else { 1 },
+        "note": "the parts are now one closed, smooth-shaded skin: joints are rounded over the blend distance and hidden interior faces are gone. Colours are stored per face in a small palette texture. Detail finer than the voxel size is softened: raise `resolution` to keep more, or `sculpt` it back in. `optimize` afterwards if the triangle count is too high",
+    });
+    if !thin.is_empty() {
+        extra["left_as_they_were_too_thin"] = json!(thin);
+    }
+    if !open.is_empty() {
+        extra["left_as_they_were_not_closed"] = json!(open);
+    }
+    crate::handlers::done(s, a, &out_name, extra)
+}

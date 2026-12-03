@@ -99,7 +99,7 @@ footer { padding-block: 0 2.5rem; }
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>85</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
+<li><b>88</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -146,6 +146,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td>UV mapping</td><td>Five unwrap methods with quality numbers (islands, coverage, area distortion), a checker preview on the model and a layout picture in texture space. UVs are written to GLB and OBJ and read from OBJ.</td><td><code>unwrap</code>, <code>uv_layout</code>, render mode <code>uv</code></td></tr>
 <tr><td>Optimisation</td><td>Four reduction methods. <code>optimize</code> runs them all, measures each against the original (deviation, volume, watertightness, issues), and by default only reports, so the agent decides. It can then apply one in place or keep it as a second object next to the original. Voxel remesh fuses overlapping shells into one clean skin.</td><td><code>optimize</code>, <code>decimate</code>, <code>remesh</code>, <code>quads</code>, <code>merge_coplanar</code>, <code>compare</code></td></tr>
 <tr><td>Materials and textures</td><td>Glow, see-through, two-sided faces, metal and roughness per object. Image textures through UVs with transparent cut-outs, a small shape painter for cards and decals, and projection of a picture straight onto a model. Shown in previews and written into GLB with the image embedded.</td><td><code>material</code>, <code>draw_texture</code>, <code>project_texture</code></td></tr>
+<tr><td>Guided start and detail</td><td><code>blockout</code> turns a reference picture into a painted outline guide, a part map with sizes and colours, and a render beside the reference in one call; the help text and playbooks tell agents to begin there. <code>fuse</code> melts overlapping parts into one skin with rounded joints and keeps their colours; it previews before and after and only applies when asked. <code>sculpt</code> is a soft brush for bulges, grooves, folds and ridges. <code>review</code> and <code>export</code> say when a model is still mostly plain boxes, spheres and cylinders.</td></tr>
 <tr><td>Shapes from a picture</td><td>Split a reference image into its colour areas with position and size in model units, and puff an outline or any area into a rounded solid. Two operations give a textured base that matches the picture from the front.</td><td><code>segment</code>, <code>trace</code> (inflate, parts, region)</td></tr>
 <tr><td>Less typing, fewer calls</td><td>Loops with a counter and arithmetic, copies scattered over a surface, tapered tubes, a one-line-per-operation help text, short output for long batches, a preview with the reference beside it, and an export that merges same-looking objects and reports triangles, size and ground contact.</td><td><code>repeat</code>, <code>scatter</code>, <code>tube</code> radii, <code>kiln ops</code>, <code>render</code> beside, <code>export</code> merge</td></tr>
 <tr><td>Reference images</td><td>Measure a picture's proportions, trace its outline into a prism or a lathe, carve a solid from front, side and top views, and score the model's outline against the picture with an overlay that shows where it differs.</td><td><code>reference_info</code>, <code>trace</code>, <code>carve</code>, <code>reference</code></td></tr>
@@ -203,9 +204,9 @@ footer { padding-block: 0 2.5rem; }
           {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
 </section>
 <section id="ops"><h2>Operations</h2>
-<p>All 85 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
+<p>All 88 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
 <div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
-<div class="group" data-group><h3>Create <span class="count">16</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
+<div class="group" data-group><h3>Create <span class="count">17</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
 <details class="op" data-op="box box centred on the origin."><summary><code class="opname">box</code><span class="sig">size, segments</span><span class="sum">Box centred on the origin.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Edge length, or [x, y, z] sizes.</td></tr>
@@ -354,6 +355,19 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>replace</code></td><td>boolean</td><td><code>false</code></td><td>Overwrite an existing object of that name.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;scatter&quot;,&quot;object&quot;:&quot;leaf&quot;,&quot;on&quot;:&quot;canopy&quot;,&quot;count&quot;:300,&quot;scale&quot;:[0.8,1.3],&quot;droop&quot;:0.4,&quot;name&quot;:&quot;leaves&quot;}</code></pre></details>
+<details class="op" data-op="blockout start here when there is a reference picture. one call builds a guide with the picture's exact front outline (inflated into a rounded solid and painted with the picture), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. everything after it is fitted to this guide instead of being guessed."><summary><code class="opname">blockout</code><span class="sig"><b>image</b>, height, name, colors, min_area, puff, depth, resolution, threshold</span><span class="sum">START HERE when there is a reference picture. One call builds a guide with the picture's exact front outline (inflated into a rounded solid and painted with the picture), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>image</code></td><td>string</td><td><span class="req">required</span></td><td>Reference picture (PNG or JPEG) on a plain background.</td></tr>
+<tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Height of the subject in model units.</td></tr>
+<tr><td><code>name</code></td><td>string</td><td><code>guide</code></td><td>Name of the guide object. Its files are &lt;name&gt;_start.png and &lt;name&gt;_parts.png.</td></tr>
+<tr><td><code>colors</code></td><td>integer</td><td><code>6</code></td><td>How many colour groups the part map looks for.</td></tr>
+<tr><td><code>min_area</code></td><td>number</td><td><code>0.012</code></td><td>Smallest part, as a share of the subject. Smaller specks merge into a neighbour.</td></tr>
+<tr><td><code>puff</code></td><td>number</td><td><code>1</code></td><td>Thickness of the guide front to back. Below 1 is flatter.</td></tr>
+<tr><td><code>depth</code></td><td>number</td><td><code>none</code></td><td>Cap on the guide's thickness in model units.</td></tr>
+<tr><td><code>resolution</code></td><td>integer</td><td><code>90</code></td><td>Grid cells along the longer side: higher follows the outline more closely and costs triangles.</td></tr>
+<tr><td><code>threshold</code></td><td>number</td><td><code>40</code></td><td>How different from the background a pixel must be to count as the subject.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;blockout&quot;,&quot;image&quot;:&quot;refs/character.jpg&quot;,&quot;height&quot;:1.7}</code></pre></details>
 <details class="op" data-op="carve build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. captures the overall volume to refine from."><summary><code class="opname">carve</code><span class="sig">front, right, top, height, resolution, smooth, threshold</span><span class="sum">Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>front</code></td><td>string</td><td><code>none</code></td><td>Image seen from the front (looking along +Y).</td></tr>
@@ -459,7 +473,7 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;shade&quot;,&quot;object&quot;:&quot;vase&quot;,&quot;mode&quot;:&quot;smooth&quot;,&quot;angle&quot;:40}</code></pre></details>
 </div>
-<div class="group" data-group><h3>Edit <span class="count">31</span></h3><p class="small">Change an object's geometry.</p>
+<div class="group" data-group><h3>Edit <span class="count">33</span></h3><p class="small">Change an object's geometry.</p>
 <details class="op" data-op="extrude push faces out (or in) and build walls around them. returns the ids of the moved faces and the new side faces."><summary><code class="opname">extrude</code><span class="sig"><b>object</b>, <b>faces</b>, distance, offset, individual, keep_original</span><span class="sum">Push faces out (or in) and build walls around them. Returns the ids of the moved faces and the new side faces.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
@@ -594,6 +608,32 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>seed</code></td><td>integer</td><td><code>0</code></td><td>Different seeds give different patterns; the same seed always gives the same result.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;displace&quot;,&quot;object&quot;:&quot;rock&quot;,&quot;strength&quot;:0.15,&quot;scale&quot;:0.6,&quot;seed&quot;:7}</code></pre></details>
+<details class="op" data-op="fuse melt several overlapping parts into one continuous skin with rounded joints, the way a sculpted or cast model looks: an arm flows into the shoulder, a branch into the trunk, a fender into the body. use it instead of leaving parts poking through each other, for subjects that are one continuous thing in real life. it is not always right (it softens crisp edges and thin parts), so it previews first: by default it changes nothing and returns a before-and-after picture; run it again with &quot;apply&quot;: true to keep the result. each part's colour is kept on its area of the skin."><summary><code class="opname">fuse</code><span class="sig">objects, object, name, blend, resolution, smooth, keep_colors, keep_sources, apply, path</span><span class="sum">Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks: an arm flows into the shoulder, a branch into the trunk, a fender into the body. Use it instead of leaving parts poking through each other, for subjects that are one continuous thing in real life. It is not always right (it softens crisp edges and thin parts), so it previews first: by default it changes nothing and returns a before-and-after picture; run it again with &quot;apply&quot;: true to keep the result. Each part's colour is kept on its area of the skin.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Closed, overlapping parts to fuse. A name ending in * takes every object that starts that way.</td></tr>
+<tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>A single object: rebuilds it as one skin (fuses its own overlapping shells).</td></tr>
+<tr><td><code>name</code></td><td>string</td><td><code>first object</code></td><td>Name of the fused object.</td></tr>
+<tr><td><code>blend</code></td><td>number</td><td><code>3 voxels</code></td><td>How far the joints are rounded, in model units. 0 gives a crisp union; larger gives soft, clay-like transitions.</td></tr>
+<tr><td><code>resolution</code></td><td>integer</td><td><code>96</code></td><td>Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles.</td></tr>
+<tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Relaxation passes on the result.</td></tr>
+<tr><td><code>keep_colors</code></td><td>boolean</td><td><code>true</code></td><td>Keep each part's colour on the fused skin (stored in a small palette texture).</td></tr>
+<tr><td><code>keep_sources</code></td><td>boolean</td><td><code>false</code></td><td>Keep the original parts as well.</td></tr>
+<tr><td><code>apply</code></td><td>boolean</td><td><code>false</code></td><td>Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result.</td></tr>
+<tr><td><code>path</code></td><td>string</td><td><code>&lt;name&gt;_fuse_preview.png</code></td><td>Where the before-and-after picture goes.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;fuse&quot;,&quot;objects&quot;:[&quot;torso&quot;,&quot;arm_*&quot;,&quot;leg_*&quot;,&quot;neck&quot;,&quot;head&quot;],&quot;name&quot;:&quot;body&quot;,&quot;blend&quot;:0.04}</code></pre></details>
+<details class="op" data-op="sculpt soft brush for detail on any surface: a bulge, dent, fold, groove, ridge, cheek, knuckle, bark furrow or dented panel. moves the vertices near a spot or along a stroke, fading out smoothly at the radius. needs enough vertices under the brush: subdivide first."><summary><code class="opname">sculpt</code><span class="sig"><b>object</b>, at, path, <b>radius</b>, mode, strength, direction, mirror</span><span class="sum">Soft brush for detail on any surface: a bulge, dent, fold, groove, ridge, cheek, knuckle, bark furrow or dented panel. Moves the vertices near a spot or along a stroke, fading out smoothly at the radius. Needs enough vertices under the brush: subdivide first.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
+<tr><td><code>at</code></td><td>vec3</td><td><code>none</code></td><td>One spot on or near the surface.</td></tr>
+<tr><td><code>path</code></td><td>vec3[]</td><td><code>none</code></td><td>A stroke through several points, for grooves, folds, ridges and seams.</td></tr>
+<tr><td><code>radius</code></td><td>number</td><td><span class="req">required</span></td><td>Brush size in model units.</td></tr>
+<tr><td><code>mode</code></td><td>string</td><td><code>inflate</code></td><td>inflate (out along the surface normal; negative strength dents and grooves), push (along `direction`), pinch (pull toward the stroke: sharpens a ridge or crease), smooth (soften) or flatten.</td></tr>
+<tr><td><code>strength</code></td><td>number</td><td><code>0.3 x radius</code></td><td>Distance moved at the centre of the brush, in model units. For smooth, flatten and pinch it is an amount from 0 to 1.</td></tr>
+<tr><td><code>direction</code></td><td>vec3</td><td><code>none</code></td><td>Direction for mode push.</td></tr>
+<tr><td><code>mirror</code></td><td>string</td><td><code>none</code></td><td>&quot;x&quot;, &quot;y&quot; or &quot;z&quot;: repeat the stroke mirrored across that axis, for symmetric subjects.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;sculpt&quot;,&quot;object&quot;:&quot;trunk&quot;,&quot;path&quot;:[[0.3,-0.4,0.2],[0.25,-0.42,1.2]],&quot;radius&quot;:0.08,&quot;strength&quot;:-0.05}</code></pre></details>
 <details class="op" data-op="twist twist the mesh around an axis, progressively along its length."><summary><code class="opname">twist</code><span class="sig"><b>object</b>, <b>angle</b>, axis, pivot</span><span class="sum">Twist the mesh around an axis, progressively along its length.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>

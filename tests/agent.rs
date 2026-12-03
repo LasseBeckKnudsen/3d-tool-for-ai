@@ -511,3 +511,66 @@ fn fixes_from_the_second_comparison() {
     let r = run(&mut s, json!({"op": "inspect", "object": "lamp"}));
     assert!(r["material"]["emission"].is_array(), "{r}");
 }
+
+#[test]
+fn image_start_and_detail_guidance() {
+    let mut s = session("blockout");
+    // A plain picture: dark figure (body, head) on white.
+    run(&mut s, json!({"op": "draw_texture", "path": "ref.png", "size": 160, "background": "#ffffff", "shapes": [
+        {"rect": [0.35, 0.05, 0.65, 0.6], "color": "#7a5a2a"}, {"circle": [0.5, 0.75, 0.16], "color": "#d9a880"}]}));
+    let r = run(&mut s, json!({"op": "blockout", "image": "ref.png", "height": 2}));
+    assert_eq!(r["guide"], "guide");
+    assert!(r["parts"].as_array().unwrap().len() >= 2, "{r}");
+    assert!(r["picture"].as_str().unwrap().ends_with("guide_start.png"));
+    let g = run(&mut s, json!({"op": "inspect", "object": "guide"}));
+    assert!((r["result"]["size"][2].as_f64().unwrap() - 2.0).abs() < 0.08, "{r}");
+    assert!(g["material"]["texture"].is_string());
+    assert_eq!(fail(&mut s, json!({"op": "blockout", "image": "missing.png"})), "E_IO");
+
+    // Sculpt: a mirrored bulge moves vertices outward on both sides.
+    run(&mut s, json!({"op": "reset"}));
+    run(&mut s, json!({"op": "icosphere", "name": "head", "radius": 1, "subdivisions": 3}));
+    let before = run(&mut s, json!({"op": "measure", "object": "head"}))["size"][0].as_f64().unwrap();
+    let r = run(&mut s, json!({"op": "sculpt", "object": "head", "at": [1, 0, 0], "radius": 0.5, "strength": 0.2, "mirror": "x"}));
+    assert!(r["vertices_moved"].as_u64().unwrap() > 5);
+    let after = run(&mut s, json!({"op": "measure", "object": "head"}))["size"][0].as_f64().unwrap();
+    assert!((after - before - 0.4).abs() < 0.05, "{before} {after}");
+    run(&mut s, json!({"op": "sculpt", "object": "head", "path": [[0, -1, -0.5], [0, -1, 0.5]], "radius": 0.2, "strength": -0.05}));
+    run(&mut s, json!({"op": "sculpt", "object": "head", "at": [0, 0, 1], "radius": 0.4, "mode": "smooth"}));
+    assert_eq!(fail(&mut s, json!({"op": "sculpt", "object": "head", "at": [9, 9, 9], "radius": 0.1})), "E_NO_OP");
+
+    // A model of untouched basic shapes is called a blockout by review and export.
+    run(&mut s, json!({"op": "reset"}));
+    run(&mut s, json!({"op": "repeat", "count": 8, "ops": [{"op": "box", "name": "b${i}", "size": 1, "at": ["=i*1.0", 0, 0.5]}]}));
+    let r = run(&mut s, json!({"op": "review"}));
+    assert_eq!(r["detail"]["plain_primitives"], 8, "{r}");
+    let r = run(&mut s, json!({"op": "export", "path": "plain.glb"}));
+    assert!(r["detail"]["do_next"].is_string());
+    for i in 0..8 {
+        run(&mut s, json!({"op": "bevel", "object": format!("b{i}"), "width": 0.05}));
+    }
+    let r = run(&mut s, json!({"op": "review"}));
+    assert!(r.get("detail").is_none(), "{r}");
+}
+
+#[test]
+fn fuse_previews_then_connects() {
+    let mut s = session("fuse");
+    run(&mut s, json!({"op": "capsule", "name": "torso", "radius": 0.22, "height": 0.5, "at": [0, 0, 1], "color": "#7a6a3a"}));
+    run(&mut s, json!({"op": "icosphere", "name": "head", "radius": 0.2, "subdivisions": 2, "at": [0, 0, 1.6], "color": "#e0b090"}));
+    run(&mut s, json!({"op": "tube", "name": "arm_l", "path": [[0.15, 0, 1.2], [0.7, 0, 0.9]], "radii": [0.09, 0.05], "color": "#7a6a3a"}));
+    // Preview: a picture and numbers, and nothing changed.
+    let r = run(&mut s, json!({"op": "fuse", "objects": ["torso", "head", "arm_*"], "name": "body", "blend": 0.05, "resolution": 48}));
+    assert_eq!(r["applied"], false);
+    assert!(std::path::Path::new(r["preview"]["picture"].as_str().unwrap()).exists());
+    assert_eq!(s.scene.names().len(), 3);
+    // Applied: one closed skin that keeps both colours.
+    let r = run(&mut s, json!({"op": "fuse", "objects": ["torso", "head", "arm_*"], "name": "body", "blend": 0.05, "resolution": 48, "apply": true}));
+    assert_eq!(r["colors_kept"], 2, "{r}");
+    assert_eq!(r["result"]["watertight"], true, "{r}");
+    assert_eq!(s.scene.names(), vec!["body".to_string()]);
+    let i = run(&mut s, json!({"op": "inspect", "object": "body"}));
+    assert_eq!(i["counts"]["components"], 1, "{i}");
+    // The project replays to the same scene.
+    run(&mut s, json!({"op": "export", "path": "body.glb"}));
+}

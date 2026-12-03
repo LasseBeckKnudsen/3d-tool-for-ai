@@ -40,6 +40,10 @@ the human layer:
   `remesh`, `quads` and `compare` are available on their own.
 - **Materials and textures.** Glow, opacity, two-sided faces, image textures with cut-outs,
   a shape painter for cards and decals, and projection of a picture onto a model.
+- **Guided start and detail.** `blockout` builds an outline guide, part map and first
+  render from a reference picture in one call. `fuse` melts overlapping parts into one
+  skin (preview first, apply when it looks better), `sculpt` adds bulges, grooves and
+  folds, and `review`/`export` flag models that are still plain primitives.
 - **Shapes from a picture.** `segment` splits a reference into its colour areas, and
   `trace` in inflate mode puffs an outline or an area into a rounded solid.
 - **Built to be cheap to drive.** `kiln ops` is one line per operation, long batches print
