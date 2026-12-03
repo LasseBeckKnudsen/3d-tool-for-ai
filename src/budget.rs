@@ -182,6 +182,9 @@ pub fn op_budget(s: &mut Session, a: &Args) -> R {
         }
         if let Some(old) = s.scene.budget.filter(|o| *o != n) {
             v["changed_from"] = json!(old);
+            if n as f64 > old as f64 * 1.1 {
+                v["raised"] = json!(format!("raised by {}%. A raise is only right when a render with the extra triangles is clearly better than one without, seen at the size the asset has in a game. If the model merely grew past the first number, the first number was the fair one: look at the cost table below and make the heavy parts lighter instead (fewer sides on round parts, optimize after booleans, colour instead of modelled lines)", ((n as f64 / old as f64 - 1.0) * 100.0).round()));
+            }
         }
         s.scene.budget = Some(n);
         s.scene.budget_why = a.str("why")?.map(|w| w.to_string());
