@@ -223,6 +223,11 @@ pub fn op_optimize(s: &mut Session, a: &Args) -> R {
         if !within {
             why.push("strays further than max_deviation_percent");
         }
+        let vol = row["volume_change_percent"].as_f64().unwrap_or(0.0);
+        let vol_why = format!("changed the volume by {:.0}% (it hollowed, thinned or dropped part of the shape; apply it by name only after a render)", vol);
+        if orep.watertight && vol.abs() > 15.0 {
+            why.push(vol_why.as_str());
+        }
         let eligible = why.is_empty();
         // Lower is better: worst-case error dominates, average error breaks ties.
         let score = dev + mean * 0.5;

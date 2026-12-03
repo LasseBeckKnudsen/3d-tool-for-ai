@@ -508,7 +508,25 @@ fn op_transform(s: &mut Session, a: &Args) -> R {
         if to.length() < 1e-9 {
             return Err(err("E_PARAM", "transform: 'aim' must not be [0,0,0]"));
         }
-        spin = spin * DMat4::from_quat(glam::DQuat::from_rotation_arc(from, to.normalize()));
+        let to = to.normalize();
+        let mut q = glam::DQuat::from_rotation_arc(from, to);
+        // Then roll about the aim direction so a second axis (the flat side of a leaf, the top of a wing) looks where asked.
+        if let Some(face) = a.vec3("face")? {
+            let fa = match a.str("face_axis")?.unwrap_or("-y") { "x" => V3::X, "y" => V3::Y, "z" => V3::Z, "-x" => -V3::X, "-y" => -V3::Y, "-z" => -V3::Z, o => return Err(err("E_PARAM", format!("transform: 'face_axis' is x, y, z, -x, -y or -z, got \"{o}\""))) };
+            let cur = q * fa;
+            let (c, t) = (cur - to * cur.dot(to), face - to * face.dot(to));
+            if c.length() < 1e-6 {
+                return Err(err("E_PARAM", "transform: 'face_axis' must differ from 'aim_axis' (one runs along the part, the other across it)"));
+            }
+            if t.length() > 1e-9 {
+                let (c, t) = (c.normalize(), t.normalize());
+                let ang = c.cross(t).dot(to).atan2(c.dot(t));
+                q = glam::DQuat::from_axis_angle(to, ang) * q;
+            }
+        }
+        spin = spin * DMat4::from_quat(q);
+    } else if a.has("face") {
+        return Err(err("E_PARAM", "transform: 'face' goes with 'aim': aim sets where the part's length points, face then rolls it about that direction"));
     }
     if scale == V3::ONE && rot == V3::ZERO && translate == V3::ZERO && spin == DMat4::IDENTITY {
         return Err(err("E_NO_OP", "transform: nothing to do").hint("give at least one of translate, move_to, rotate, scale"));
@@ -1497,6 +1515,9 @@ fn op_import(s: &mut Session, a: &Args) -> R {
         };
         let name = if s.scene.index(&wanted).is_some() { s.unique_name(&wanted) } else { wanted };
         s.add(Some(&name), "import", o.mesh, o.look.as_ref().map(|l| l.color), false)?;
+        if let (Some(deg), Some(i)) = (o.shade, s.scene.index(&name)) {
+            s.scene.objects[i].1.shade = Some(deg);
+        }
         if let Some(look) = o.look {
             let mut mat = look.mat;
             if let Some((bytes, png)) = look.image {
@@ -1822,21 +1843,22 @@ pub static OPS: &[OpDef] = &[
         opt("shutter_color", "color", "green", "Shutters."),
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
-        opt("leaves", "integer", "8", "Number of leaves, each on its own stem."),
+        opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
+        opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
         opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
         opt("leaf_length", "number", "0.42 x height", "Length of a blade."),
         opt("leaf_width", "number", "0.7 x length", "Widest width of a blade."),
-        opt("leaf_thickness", "number", "0", "0 gives thin two-sided blades; a value (about 0.05 x length) gives thick, puffy, closed leaves as in clay or toy styles and succulents."),
+        opt("leaf_thickness", "number", "0.07 x leaf_length", "Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles."),
         opt("fold", "number", "0.15", "How much the blade folds up along its midrib, -1 to 1. 0 is flat."),
         opt("droop", "number", "0.25", "How much the blade hangs toward its tip."),
-        opt("leaf_pitch", "number", "-30", "Degrees the blades of the outer leaves point above level; negative hangs them tip-down so their faces show from the side, as most houseplants hold them. Inner leaves stand 25 degrees higher."),
+        opt("leaf_pitch", "number", "-35", "Degrees the blades of the outer leaves point above level. Negative hangs them tip-down so their upper faces show from the side, as most houseplants hold them; positive lifts the tips. Inner leaves stand 25 degrees higher."),
         opt("spread", "number", "60", "Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat."),
-        opt("stem_radius", "number", "0.012 x height", "Thickness of the stems."),
-        opt("leaf_segments", "integer", "5", "Divisions along a blade; 3 for low-poly."),
+        opt("stem_radius", "number", "0.02 x height", "Thickness of the stems."),
+        opt("leaf_segments", "integer", "6", "Divisions along a blade; 3 for low-poly."),
         opt("pot", "boolean", "true", "Add a pot with a rim and soil (objects NAME_pot, NAME_soil)."),
         opt("pot_height", "number", "0.32 x height", "Height of the pot."),
-        opt("pot_radius", "number", "0.2 x height", "Radius of the pot at its rim."),
+        opt("pot_radius", "number", "0.24 x height", "Radius of the pot at its rim."),
         opt("pot_segments", "integer", "14", "Sides of the pot."),
         opt("stem_color", "color", "darker leaf colour", "Colour of the stems (NAME_stems)."),
         opt("pot_color", "color", "terracotta", "Colour of the pot."),
@@ -1927,6 +1949,8 @@ pub static OPS: &[OpDef] = &[
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
         opt("aim", "vec3", "none", "Turn the object so that its `aim_axis` points along this direction, by the shortest turn: a leaf, arm, branch or barrel built upright along +z is laid out toward [1, 0, 0.5]. Applied after `rotate`; add `axis` and `angle` to roll it about its new length."),
         opt("aim_axis", "string", "z", "Which of the object's axes `aim` points: x, y, z, -x, -y or -z."),
+        opt("face", "vec3", "none", "With `aim`: roll the part about its aimed length until its `face_axis` looks as near to this direction as it can. A leaf built along +z with its flat side toward -y, aimed up and out, with \"face\": [0,0,1] shows its upper side to the sky; \"face\": [0,-1,0] shows it to the front camera."),
+        opt("face_axis", "string", "-y", "Which of the object's axes `face` turns: x, y, z, -x, -y or -z. Must differ from aim_axis."),
         opt("axis", "vec3", "none", "With `angle`: one turn about any direction through the pivot, applied after `rotate`. Rolls a tilted part about its own length, or tilts a leaf about the line it grows along."),
         opt("angle", "number", "none", "Degrees to turn about `axis`."),
         opt("scale", "number|vec3", "1", "Scale factor(s) about the pivot. Negative mirrors (normals stay correct)."),

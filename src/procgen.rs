@@ -423,7 +423,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let r = small * if k == 0 { 0.95 } else { rng.range(0.55, 0.9) };
                 let centre = *c + dir * (*sz - V3::splat(r * 0.8)).max(V3::splat(small * 0.15));
                 let mut put = |centre: V3, r: f64, sub: u32, rng: &mut Rng| {
-                    let mut b = prim::icosphere(r, sub);
+                    // Small rim clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
+                    let mut b = if sub == 0 { prim::uv_sphere(r, 7, 4) } else { prim::icosphere(r, sub) };
                     let (sq, turn) = (rng.range(0.72, 0.9), rng.range(0.0, 6.283));
                     let (cs, sn) = (turn.cos(), turn.sin());
                     for p in &mut b.positions {
@@ -464,10 +465,10 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     if !clump_hi.positions.is_empty() || !clump_lo.positions.is_empty() {
         let mut names = vec![];
         if !clump_hi.positions.is_empty() {
-            names.push(add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(50.0))?);
+            names.push(add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(62.0))?);
         }
         if !clump_lo.positions.is_empty() {
-            names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(50.0))?);
+            names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(62.0))?);
         }
         extra["crown_objects"] = json!(names);
         extra["clumps"] = json!(clump_count);
@@ -1144,24 +1145,40 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
 pub fn op_plant(s: &mut Session, a: &Args) -> R {
     no_anchor(a)?;
     let name = a.str("name")?.unwrap_or("plant").to_string();
-    let n = a.int_or("leaves", 8)?.clamp(1, 200) as usize;
-    let h = a.pos("height", 1.0)?;
+    // Leaves placed by hand: the middle of each blade, read from the picture.
+    let placed: Option<Vec<V3>> = match a.get("leaf_at") {
+        Some(v) => {
+            let rows = v.as_array().filter(|r| !r.is_empty()).ok_or_else(|| err("E_PARAM", "plant: 'leaf_at' is a list of [x, y, z] points, the middle of each leaf blade"))?;
+            let mut out = Vec::new();
+            for r in rows {
+                let c: Vec<f64> = r.as_array().map(|c| c.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                if c.len() != 3 {
+                    return Err(err("E_PARAM", "plant: every 'leaf_at' entry is [x, y, z], the middle of one leaf blade").hint("x is right, y is depth (negative toward the front camera), z is up; give leaves at the front and back different y so they do not lie in one plane"));
+                }
+                out.push(V3::new(c[0], c[1], c[2]));
+            }
+            Some(out)
+        }
+        None => None,
+    };
+    let n = match &placed { Some(p) => p.len(), None => a.int_or("leaves", 8)?.clamp(1, 200) as usize };
+    let h = match &placed { Some(p) if !a.has("height") => p.iter().map(|q| q.z).fold(0.0, f64::max).max(1e-3) * 1.12, _ => a.pos("height", 1.0)? };
     let len = a.pos("leaf_length", h * 0.42)?;
     let wid = a.pos("leaf_width", len * 0.7)?;
     let shape = a.str("leaf_shape")?.unwrap_or("oval").to_string();
     if !["oval", "round", "pointed", "heart", "blade"].contains(&shape.as_str()) {
         return Err(err("E_PARAM", format!("plant: 'leaf_shape' is oval, round, pointed, heart or blade, got \"{shape}\"")));
     }
-    let thick = a.num_or("leaf_thickness", 0.0)?.max(0.0);
+    let thick = a.num_or("leaf_thickness", len * 0.07)?.max(0.0);
     let fold = a.num_or("fold", 0.15)?.clamp(-1.0, 1.0);
     let droop = a.num_or("droop", 0.25)?.clamp(-1.0, 2.0);
     let spread = a.num_or("spread", 60.0)?.clamp(0.0, 110.0);
-    let stem_r = a.pos("stem_radius", h * 0.012)?;
-    let leaf_pitch = a.num_or("leaf_pitch", -30.0)?.clamp(-90.0, 90.0);
-    let segs = a.int_or("leaf_segments", 5)?.clamp(2, 16) as usize;
+    let stem_r = a.pos("stem_radius", h * 0.02)?;
+    let leaf_pitch = a.num_or("leaf_pitch", -35.0)?.clamp(-90.0, 90.0);
+    let segs = a.int_or("leaf_segments", 6)?.clamp(2, 16) as usize;
     let pot = a.bool_or("pot", true)?;
     let pot_h = if pot { a.pos("pot_height", h * 0.32)? } else { 0.0 };
-    let pot_r = a.pos("pot_radius", h * 0.2)?;
+    let pot_r = a.pos("pot_radius", h * 0.24)?;
     let mut rng = Rng(a.int_or("seed", 1)? as u64 * 0x9E37_79B9 + 5);
     guard("plant", n * (segs * 8 + 40) + 200)?;
     // Half-width of the blade along its length, 0 at the stem and at the tip.
@@ -1177,23 +1194,31 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     };
     let soil_z = pot_h * 0.9;
     let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
-    let top = (h - soil_z).max(len * 0.5);
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
         let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
-        // Inner leaves stand up, outer leaves lean out.
-        let tilt = (spread * (0.25 + 0.75 * f) * rng.range(0.85, 1.1)).to_radians();
         let out = V3::new(az.cos(), az.sin(), 0.0);
-        let dir = out * tilt.sin() + V3::Z * tilt.cos();
-        let stem_len = (top - len * tilt.cos() * 0.6).max(top * 0.3) * (0.75 + 0.25 * (1.0 - f)) * rng.range(0.9, 1.05);
-        let base = V3::new(out.x, out.y, 0.0) * pot_r.min(h * 0.2) * 0.25 * f + V3::Z * soil_z;
-        // The stem leaves the soil upright and arches over into the leaf's direction.
-        let tip = base + (V3::Z * 0.45 + dir * 0.55).normalize() * stem_len;
-        let path = [base, base + V3::Z * stem_len * 0.4 + out * stem_len * 0.05, (base + tip) * 0.5 + V3::Z * stem_len * 0.12, tip];
-        stems.append(&prim::tube(&path, &[stem_r * 1.2, stem_r, stem_r, stem_r * 0.8], 4, false, true));
-        // Blade: a spine with a rim on each side; folded along the spine, drooping toward the tip.
+        // The blade's middle, given or laid out in a spiral: inner leaves high, outer leaves lower and further out.
+        let c = match &placed {
+            Some(pl) => pl[i],
+            None => out * h * 0.5 * spread.to_radians().sin() * (0.3 + 0.7 * f) * rng.range(0.85, 1.1) + V3::Z * (soil_z + (h - soil_z) * (0.9 - 0.5 * f) * rng.range(0.92, 1.05)),
+        };
+        let o = V3::new(c.x, c.y, 0.0);
+        let o = if o.length() > 1e-6 { o.normalize() } else { out };
+        // Blade: a spine with a rim on each side; folded along the spine, drooping toward the tip. It points away from the plant's axis.
         let pitch = (leaf_pitch + rng.range(-8.0, 8.0) + 25.0 * (1.0 - f)).to_radians();
-        let d = (out * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        let d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        let tip = c - d * len * 0.5 + V3::Z * droop * len * 0.125;
+        let b0 = o * pot_r.min(h * 0.2) * 0.2 + V3::Z * soil_z;
+        // The stem: up out of the soil, then over to the blade, as one even arch.
+        let hor = V3::new(tip.x - b0.x, tip.y - b0.y, 0.0);
+        let knee = b0 + V3::Z * (tip.z - b0.z).max(len * 0.1) * 1.05 + hor * 0.25;
+        let arch: Vec<V3> = (0..=5).map(|k| {
+            let t = k as f64 / 5.0;
+            b0 * (1.0 - t) * (1.0 - t) + knee * 2.0 * t * (1.0 - t) + tip * t * t
+        }).collect();
+        let radii: Vec<f64> = (0..=5).map(|k| stem_r * (1.2 - 0.08 * k as f64)).collect();
+        stems.append(&prim::tube(&arch, &radii, 5, false, true));
         let side = d.cross(V3::Z).normalize_or_zero();
         let up = side.cross(d);
         let b = leaf.positions.len() as u32;

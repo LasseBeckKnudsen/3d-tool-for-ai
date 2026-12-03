@@ -21,6 +21,8 @@ pub struct Imported {
     pub mesh: Mesh,
     /// Colour and material read from the file (GLB only).
     pub look: Option<Look>,
+    /// Smooth-shading angle recovered from stored normals (GLB only); None is flat.
+    pub shade: Option<f64>,
 }
 
 pub struct Look {
@@ -327,8 +329,8 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
 pub fn import(data: &[u8], format: &str, y_up: bool) -> Result<Vec<Imported>, String> {
     let mut objs = match format {
         "obj" => import_obj(data)?,
-        "stl" => vec![Imported { name: None, mesh: import_stl(data)?, look: None }],
-        "ply" => vec![Imported { name: None, mesh: import_ply(data)?, look: None }],
+        "stl" => vec![Imported { name: None, mesh: import_stl(data)?, look: None, shade: None }],
+        "ply" => vec![Imported { name: None, mesh: import_ply(data)?, look: None, shade: None }],
         "glb" => import_glb(data)?,
         other => return Err(format!("unsupported import format '{other}'. Supported: glb, obj, stl, ply")),
     };
@@ -408,7 +410,7 @@ fn import_obj(data: &[u8]) -> Result<Vec<Imported>, String> {
             }
             mesh.compact();
             mesh.sanitize();
-            Imported { name, mesh, look: None }
+            Imported { name, mesh, look: None, shade: None }
         })
         .collect())
 }
@@ -688,7 +690,7 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
         let prims = mesh.get("primitives").and_then(|p| p.as_array()).unwrap_or(&empty);
         let node_name = node.get("name").or(mesh.get("name")).and_then(|n| n.as_str()).map(String::from);
         // One object per material, so every part keeps its own colour and look.
-        let mut parts: Vec<(Option<u64>, Mesh, Vec<[f32; 2]>, bool)> = Vec::new();
+        let mut parts: Vec<(Option<u64>, Mesh, Vec<[f32; 2]>, bool, f64)> = Vec::new();
         for prim in prims {
             if prim.get("mode").and_then(|m| m.as_u64()).unwrap_or(4) != 4 {
                 continue; // points, lines and strips carry no surface
@@ -699,11 +701,17 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             let slot = match parts.iter().position(|p| p.0 == mat_id) {
                 Some(i) => i,
                 None => {
-                    parts.push((mat_id, Mesh::new(), Vec::new(), true));
+                    parts.push((mat_id, Mesh::new(), Vec::new(), true, -1.0));
                     parts.len() - 1
                 }
             };
-            let (_, m, uvs, uv_ok) = &mut parts[slot];
+            let (_, m, uvs, uv_ok, smooth_deg) = &mut parts[slot];
+            // Stored normals say which edges are shaded smooth: where two faces share an edge and agree on the normals at its ends.
+            let nrm = match prim.get("attributes").and_then(|a| a.get("NORMAL")).and_then(|p| p.as_u64()) {
+                Some(t) => Some(read(t as usize)?).filter(|t| t.len() == pos.len() && t.iter().all(|r| r.len() >= 3)),
+                None => None,
+            };
+            let mut edges: std::collections::HashMap<([u64; 3], [u64; 3]), (V3, V3, V3)> = std::collections::HashMap::new();
             let tex = match prim.get("attributes").and_then(|a| a.get("TEXCOORD_0")).and_then(|p| p.as_u64()) {
                 Some(t) => Some(read(t as usize)?).filter(|t| t.len() == pos.len() && t.iter().all(|r| r.len() >= 2)),
                 None => None,
@@ -728,6 +736,22 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             for t in idx.chunks_exact(3) {
                 if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
                     m.push_face(&[base + t[0], base + t[1], base + t[2]]);
+                    if let Some(nr) = &nrm {
+                        let pv = |i: u32| V3::new(pos[i as usize][0], pos[i as usize][1], pos[i as usize][2]);
+                        let nv = |i: u32| V3::new(nr[i as usize][0], nr[i as usize][1], nr[i as usize][2]);
+                        let key = |v: V3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+                        let fnm = (pv(t[1]) - pv(t[0])).cross(pv(t[2]) - pv(t[0])).normalize_or_zero();
+                        for k in 0..3 {
+                            let (i, j) = (t[k], t[(k + 1) % 3]);
+                            // The neighbour runs this edge the other way round.
+                            if let Some((of, oi, oj)) = edges.get(&(key(pv(j)), key(pv(i)))) {
+                                if oi.dot(nv(j)) > 0.9995 && oj.dot(nv(i)) > 0.9995 {
+                                    *smooth_deg = smooth_deg.max(of.dot(fnm).clamp(-1.0, 1.0).acos().to_degrees());
+                                }
+                            }
+                            edges.insert((key(pv(i)), key(pv(j))), (fnm, nv(i), nv(j)));
+                        }
+                    }
                     if let Some(tx) = &tex {
                         for &i in t {
                             let r = &tx[i as usize];
@@ -739,7 +763,7 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             }
         }
         let many = parts.len() > 1;
-        for (pi, (mat_id, mut m, uvs, uv_ok)) in parts.into_iter().enumerate() {
+        for (pi, (mat_id, mut m, uvs, uv_ok, smooth_deg)) in parts.into_iter().enumerate() {
             if world.determinant() < 0.0 {
                 m.flip();
             }
@@ -754,7 +778,7 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
                 (Some(n), true) => Some(mj.and_then(|m| m.get("name")).and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| format!("{n}_{}", pi + 1))),
                 (n, _) => n.clone(),
             };
-            out.push(Imported { name, mesh: m, look });
+            out.push(Imported { name, mesh: m, look, shade: if smooth_deg > 1.0 { Some((smooth_deg + 1.0).min(180.0)) } else { None } });
         }
     }
     Ok(out)
