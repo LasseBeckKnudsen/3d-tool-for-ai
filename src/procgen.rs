@@ -134,9 +134,15 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
     }
     let custom = !crowns.is_empty();
+    // Cartoon trees carry their foliage as a few big rounded clumps, not as leaves.
+    let clumpy = match a.str("foliage")? {
+        None | Some("leaves") => false,
+        Some("clumps") => true,
+        Some(o) => return Err(err("E_PARAM", format!("tree: 'foliage' is \"leaves\" or \"clumps\", got \"{o}\""))),
+    };
     if !custom {
-        let spread = a.pos("spread", h * 0.75)?;
-        crowns.push((V3::new(0.0, 0.0, h * 0.68), V3::new(spread * 0.5, spread * 0.5, h * 0.32)));
+        let spread = a.pos("spread", h * if clumpy { 1.0 } else { 0.75 })?;
+        crowns.push((V3::new(0.0, 0.0, h * 0.68), V3::new(spread * 0.5, spread * 0.5, h * if clumpy { 0.3 } else { 0.32 })));
     } else if a.has("spread") {
         return Err(err("E_PARAM", "tree: give either 'spread' or crown volumes ('crown' / 'crown_from'), not both"));
     }
@@ -147,17 +153,18 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     // Stylised: the chunky, hand-made look of game and concept art. Fewer, fatter, more crooked branches
     // fused into one smooth skin, and a small number of big leaves.
     let sty = match a.str("style")? {
+        None if clumpy => true,
         None | Some("realistic") => false,
         Some("stylised") | Some("stylized") => true,
         Some(o) => return Err(err("E_PARAM", format!("tree: 'style' is \"realistic\" or \"stylised\", got \"{o}\""))),
     };
     let step = h / a.int_or("resolution", if sty { 24 } else { 34 })?.clamp(10, 90) as f64;
-    let twigs = a.int_or("twigs", if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
-    let trunk_r = a.pos("trunk_radius", h * if sty { 0.085 } else { 0.045 })?;
+    let twigs = a.int_or("twigs", if clumpy { 22 } else if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
+    let trunk_r = a.pos("trunk_radius", h * if clumpy { 0.11 } else if sty { 0.085 } else { 0.045 })?;
     let gnarl = a.num_or("gnarl", if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
     let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
     let seg = a.int_or("segments", 10)?.clamp(4, 24);
-    let leaves = a.int_or("leaves", if sty { 150 } else { 320 })?.min(6000) as usize;
+    let leaves = a.int_or("leaves", if clumpy { 0 } else if sty { 150 } else { 320 })?.min(6000) as usize;
     let leaf_size = a.pos("leaf_size", h * if sty { 0.2 } else { 0.07 })?;
     let root_count = a.int_or("roots", 5)?.min(12);
     guard("tree", twigs * 40 + leaves * 10)?;
@@ -348,7 +355,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 }
             }
         }
-        let budget = a.int_or("max_triangles", 3000)? as usize;
+        let budget = a.int_or("max_triangles", if clumpy { 500 } else { 3000 })? as usize;
         if budget >= 200 && one.num_triangles() > budget {
             one = crate::ops::decimate(&one, budget);
             crate::ops::cleanup(&mut one, 1e-16);
@@ -395,7 +402,48 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
     }
     let wood_color = a.color("color")?.unwrap_or([0.36, 0.25, 0.16]);
-    let leaf_color = a.color("leaf_color")?.unwrap_or([0.3, 0.5, 0.2]);
+    let leaf_color = a.color("leaf_color")?.unwrap_or(if clumpy { [0.38, 0.62, 0.22] } else { [0.3, 0.5, 0.2] });
+    // Clumps: big squashed balls of clearly different sizes filling each crown volume, smaller ones round
+    // their outer rims for the scalloped edge. Upper clumps are lighter than lower ones.
+    let (mut clump_hi, mut clump_lo) = (Mesh::new(), Mesh::new());
+    let mut clump_count = 0;
+    if clumpy {
+        let total = a.int_or("clumps", 9)?.clamp(1, 60) as usize;
+        let vols: Vec<f64> = crowns.iter().map(|c| c.1.x * c.1.y * c.1.z).collect();
+        let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
+        for (ci, (c, sz)) in crowns.iter().enumerate() {
+            let n = ((total as f64 * vols[ci] / vt).round() as usize).max(1);
+            let small = sz.min_element();
+            for k in 0..n {
+                // Golden-spiral directions over the upper three quarters of the crown; the first clump is the cap.
+                let zc = if n == 1 { 0.3 } else { 1.0 - 1.45 * k as f64 / (n - 1) as f64 };
+                let ring = (1.0 - zc * zc).max(0.0).sqrt();
+                let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3);
+                let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
+                let r = small * if k == 0 { 0.95 } else { rng.range(0.55, 0.9) };
+                let centre = *c + dir * (*sz - V3::splat(r * 0.8)).max(V3::splat(small * 0.15));
+                let mut put = |centre: V3, r: f64, sub: u32, rng: &mut Rng| {
+                    let mut b = prim::icosphere(r, sub);
+                    let (sq, turn) = (rng.range(0.72, 0.9), rng.range(0.0, 6.283));
+                    let (cs, sn) = (turn.cos(), turn.sin());
+                    for p in &mut b.positions {
+                        *p = V3::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs, p.z * sq) + centre;
+                    }
+                    if centre.z >= c.z { clump_hi.append(&b) } else { clump_lo.append(&b) }
+                    clump_count += 1;
+                };
+                put(centre, r, 1, &mut rng);
+                // Rim clumps: on the outward side, sticking out by about a third.
+                let outward = V3::new(dir.x, dir.y, dir.z * 0.4).normalize_or_zero();
+                let side = if outward.z.abs() < 0.9 { outward.cross(V3::Z).normalize() } else { V3::X };
+                for j in 0..2 {
+                    let sgn = if j == 0 { 1.0 } else { -1.0 };
+                    let d = (outward + side * sgn * rng.range(0.5, 0.9) + V3::Z * rng.range(-0.25, 0.3)).normalize_or_zero();
+                    put(centre + d * r * 0.7, r * rng.range(0.5, 0.65), 0, &mut rng);
+                }
+            }
+        }
+    }
     let made = add_part(s, a, &name, wood, wood_color, Some(50.0))?;
     let mut extra = json!({
         "branches": tubes,
@@ -412,6 +460,18 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
         extra["leaves_object"] = json!(ln);
         extra["leaves"] = json!(leaves);
+    }
+    if !clump_hi.positions.is_empty() || !clump_lo.positions.is_empty() {
+        let mut names = vec![];
+        if !clump_hi.positions.is_empty() {
+            names.push(add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(50.0))?);
+        }
+        if !clump_lo.positions.is_empty() {
+            names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(50.0))?);
+        }
+        extra["crown_objects"] = json!(names);
+        extra["clumps"] = json!(clump_count);
+        extra["clumps_note"] = json!("big clumps fill each crown volume and small ones scallop their rims. Give several 'crown' ellipsoids read from the picture (one per visible foliage mass) to set the outline; 'clumps' sets how many big ones; another 'seed' rearranges them. Add or move single clumps by hand with `icosphere` subdivisions 1");
     }
     extra["next"] = json!("render it beside the reference. Shape the crown with 'crown' ellipsoids (several for a lobed or leaning crown), 'lift' (negative weeps), 'gnarl', 'twigs' (density). Then add bark with `reshape` push noise or `displace` at a small strength, darker crown masses inside the leaves if it looks thin, and a second leaf tone with `scatter`. For a bare or winter tree pass \"leaves\": 0");
     done(s, a, &made, extra)
