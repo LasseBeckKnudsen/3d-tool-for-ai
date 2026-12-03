@@ -99,7 +99,7 @@ footer { padding-block: 0 2.5rem; }
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>99</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
+<li><b>100</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -211,9 +211,9 @@ footer { padding-block: 0 2.5rem; }
           {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
 </section>
 <section id="ops"><h2>Operations</h2>
-<p>All 99 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
+<p>All 100 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
 <div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
-<div class="group" data-group><h3>Create <span class="count">26</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
+<div class="group" data-group><h3>Create <span class="count">27</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
 <details class="op" data-op="box box centred on the origin."><summary><code class="opname">box</code><span class="sig">size, segments</span><span class="sum">Box centred on the origin.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Edge length, or [x, y, z] sizes.</td></tr>
@@ -221,6 +221,15 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;box&quot;,&quot;name&quot;:&quot;body&quot;,&quot;size&quot;:[2,1,0.5],&quot;anchor&quot;:&quot;bottom&quot;}</code></pre></details>
+<details class="op" data-op="rounded_box a soft box: one closed shape anywhere between a sharp box and an ellipsoid, optionally narrower at the top. the basic form of cartoon, toy and clay styles and of anything moulded or inflated: car bodies, cabins and fenders, cushions, torsos, heads, loaves, soap, pebbles, chunky furniture. use it where a `box` would look too hard and a `sphere` too round. about 190 triangles at the defaults."><summary><code class="opname">rounded_box</code><span class="sig">size, roundness, top, segments</span><span class="sum">A soft box: one closed shape anywhere between a sharp box and an ellipsoid, optionally narrower at the top. The basic form of cartoon, toy and clay styles and of anything moulded or inflated: car bodies, cabins and fenders, cushions, torsos, heads, loaves, soap, pebbles, chunky furniture. Use it where a `box` would look too hard and a `sphere` too round. About 190 triangles at the defaults.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Overall size, or [x, y, z].</td></tr>
+<tr><td><code>roundness</code></td><td>number</td><td><code>0.5</code></td><td>1 is an ellipsoid, 0.5 a pillow with clearly flat sides and fat round edges, 0.25 a box with soft edges.</td></tr>
+<tr><td><code>top</code></td><td>number|vec3</td><td><code>1</code></td><td>Scale of the top end against the bottom in x and y, e.g. [0.8, 0.6, 1] for a car cabin that leans in, 0.7 for a tapering torso.</td></tr>
+<tr><td><code>segments</code></td><td>integer</td><td><code>4</code></td><td>Divisions along each edge: 3 is low-poly (108 triangles), 4 smooth enough for most parts (192), 6 for a large hero form (432).</td></tr>
+</tbody></table></div>
+<p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
+<pre class="code"><code>{&quot;op&quot;:&quot;rounded_box&quot;,&quot;name&quot;:&quot;body&quot;,&quot;size&quot;:[1.6,3.2,0.9],&quot;roundness&quot;:0.45,&quot;anchor&quot;:&quot;bottom&quot;}</code></pre></details>
 <details class="op" data-op="plane flat grid in the xy plane facing +z. an open surface: use solidify to give it thickness."><summary><code class="opname">plane</code><span class="sig">size, segments</span><span class="sum">Flat grid in the XY plane facing +Z. An open surface: use solidify to give it thickness.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|[x,y]</td><td><code>1</code></td><td>Side length, or [x, y].</td></tr>
@@ -591,7 +600,7 @@ footer { padding-block: 0 2.5rem; }
 <details class="op" data-op="transform move, rotate and scale an object, or several as one rigid group. applied to the vertices immediately: there is no separate object transform to forget to apply. order: scale, rotate, then translate."><summary><code class="opname">transform</code><span class="sig">object, objects, translate, move_to, rotate, aim, aim_axis, axis, angle, scale, pivot</span><span class="sum">Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>One object.</td></tr>
-<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [&quot;arm_l*&quot;] moves arm_l, arm_l_hand, arm_l_cuff, and [&quot;*&quot;] is every object in the scene (to centre or scale a whole model).</td></tr>
+<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [&quot;arm_l*&quot;] moves arm_l, arm_l_hand, arm_l_cuff, and [&quot;*&quot;] is every object that exists when this operation runs, so put it last (to centre or scale a whole model).</td></tr>
 <tr><td><code>translate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Relative move.</td></tr>
 <tr><td><code>move_to</code></td><td>vec3</td><td><code>none</code></td><td>Absolute position: moves the pivot to this point.</td></tr>
 <tr><td><code>rotate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X.</td></tr>
@@ -659,7 +668,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>tint</code></td><td>boolean</td><td><code>false</code></td><td>Multiply the texture by the object's colour.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;material&quot;,&quot;object&quot;:&quot;window&quot;,&quot;emission&quot;:&quot;#ffd27a&quot;,&quot;emission_strength&quot;:2}</code></pre></details>
-<details class="op" data-op="join combine objects into one object without fusing their surfaces. for one watertight solid use boolean union instead."><summary><code class="opname">join</code><span class="sig"><b>objects</b>, name</span><span class="sum">Combine objects into one object without fusing their surfaces. For one watertight solid use boolean union instead.</span></summary>
+<details class="op" data-op="join combine objects into one object without fusing their surfaces. an object has one colour: the result takes the first object's, so only join parts of the same colour (to hand over a single file, `export` merges by colour on its own). for one watertight solid use boolean union instead."><summary><code class="opname">join</code><span class="sig"><b>objects</b>, name</span><span class="sum">Combine objects into one object without fusing their surfaces. An object has ONE colour: the result takes the first object's, so only join parts of the same colour (to hand over a single file, `export` merges by colour on its own). For one watertight solid use boolean union instead.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>objects</code></td><td>string[]</td><td><span class="req">required</span></td><td>Objects to combine. They are removed.</td></tr>
 <tr><td><code>name</code></td><td>string</td><td><code>first object's name</code></td><td>Name of the result.</td></tr>

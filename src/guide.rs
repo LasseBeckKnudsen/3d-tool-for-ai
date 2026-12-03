@@ -330,7 +330,7 @@ pub fn review(s: &Session) -> Value {
     let scene_diag = scene.map_or(0.0, |(l, h)| (h - l).length());
     let mut density: Vec<(usize, f64)> = Vec::new();
     for (i, (name, o)) in objs.iter().enumerate() {
-        let m = &o.mesh;
+        let _ = &o.mesh;
         let Ok(rep) = s.report(name, false) else { continue };
         for iss in rep.issues.iter().filter(|x| x.severity != "info") {
             // A two-sided material says the object is an open sheet on purpose (leaves, cards, moss, coloured faces).
@@ -367,14 +367,6 @@ pub fn review(s: &Session) -> Value {
             }
             if !touching {
                 add("warning", name, "floats apart from every other object".into(), "attach it with `align` (e.g. z \"outside_max\" on the object it sits on) or check positions with `measure`");
-            }
-        }
-        if rep.watertight && m.num_faces() <= 150_000 {
-            let b = Bvh::build(m);
-            if let Some((t, f, at)) = bvh::min_thickness(m, &b, 6000) {
-                if t < d.length() * 0.004 {
-                    add("info", name, format!("has a very thin wall: {:.5} at face {f} near {}", t, v3json(at)), "fine for a game asset if it renders cleanly; for printing thicken it (solidify, or move the faces apart)");
-                }
             }
         }
         if let Some((_, spec)) = s.scene.specs.iter().find(|(n, _)| n == name) {
@@ -624,7 +616,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
         ],
         "vehicle" => &[
             "1. Proportions in numbers before any geometry, read from the picture: overall length, width and height; wheel diameter; where the front and rear wheels sit along the length; where the cabin starts and ends and how tall it is over the body; ground clearance. A real car is about 0.40 wide and 0.32 tall per unit of length with wheels 0.15 of the length. A cartoon, toy or chunky car is SHORTER and TALLER than that: often 0.5 wide and 0.45 to 0.55 tall per length, wheels 0.22 to 0.28 of the length, cabin half of the height. Models that come out too long, low and thin are the most common fault: after the body exists, compare with {\"op\":\"reference\",\"image\":...,\"view\":\"auto\"} and fix the ratios before adding parts.",
-            "2. Body: never a flat-sided slab. Rounded bodywork is a `loft` along the length (axis y): six to ten sections from nose to tail, each with its width, height, centre height (`offset`) and `square` 0.5 to 0.8, so bonnet, cabin and boot are one flowing surface; `segments` 12 to 16 is enough. Seen from the front the sides bulge: widest at the waist line, narrower at the sill and clearly narrower at the roof (the cabin is 0.75 to 0.85 of the body width). A boxy body may be a `prism` of the side outline, but then narrow it toward the roof with `taper` and soften its long edges with `bevel` (segments 1). Fenders are bulges over the wheels, not flat cut-outs: a squashed `sphere` or short `loft` over each wheel that overlaps the body, or `fuse` body and fenders at a small `blend` for a soft toy look (check the preview).",
+            "2. Body: never a flat-sided slab. Rounded bodywork is a `loft` along the length (axis y): six to ten sections from nose to tail, each with its width, height, centre height (`offset`) and `square` 0.5 to 0.8, so bonnet, cabin and boot are one flowing surface; `segments` 12 to 16 is enough. Seen from the front the sides bulge: widest at the waist line, narrower at the sill and clearly narrower at the roof (the cabin is 0.75 to 0.85 of the body width). A boxy body may be a `prism` of the side outline, but then narrow it toward the roof with `taper` and soften its long edges with `bevel` (segments 1). The quickest soft body for a cartoon or toy car is three kinds of `rounded_box`: one for the body (roundness 0.45), one for the cabin with \"top\": [0.8, 0.65, 1] set on the body's back half, and one over each wheel as a fender (roundness 0.8) pushed half into the body; smooth shade them and they read as one moulded form. Fenders are bulges over the wheels, not flat cut-outs: a `rounded_box`, squashed `sphere` or short `loft` over each wheel that overlaps the body, or `fuse` body and fenders at a small `blend` for a soft toy look (check the preview).",
             "3. Cabin and windows: glass on ALL sides the cabin has, not only the side facing the picture: windscreen, rear window, both sides. Simple style: dark or tinted panes laid a little into the cabin surface. Detailed style: cut the openings with boolean difference and put thin panes with `material` opacity in them; then seats and a steering wheel pay off.",
             "4. Wheels: one wheel, then `duplicate` and `mirror`. A `lathe` tyre profile with a rounded shoulder at 12 to 16 segments and a hub disc; 100 to 200 triangles per wheel. Tread blocks, spokes and bolt holes only when the picture shows them large: they are the first place a car wastes triangles. Wheels sit partly inside the body under the fender bulge; arches are boolean cuts only when the style is crisp.",
             "5. Trim: bumpers, lamps, grille, mirrors, handles as few, bold parts sized as in the picture (cartoon styles have big lamps and thick bumpers). Lamps get `material` emission. Door lines are colour or one `inset`, not modelled gaps.",

@@ -153,6 +153,56 @@ pub fn mask(p: &Picture, threshold: f64) -> Mask {
         let t2 = threshold * threshold;
         on = p.px.iter().map(|c| (0..3).map(|k| (c[k] as f64 - bg[k]).powi(2)).sum::<f64>() > t2).collect();
         method = "difference from the border colour";
+        // A soft floor shadow is the background made a little darker, with no colour of its own, under the subject.
+        let lb = (bg[0] + bg[1] + bg[2]) / 3.0;
+        let rows: Vec<usize> = (0..p.h).filter(|y| (0..p.w).any(|x| on[y * p.w + x])).collect();
+        if lb > 150.0 && rows.len() > 8 {
+            let (y0, y1) = (rows[0], rows[rows.len() - 1]);
+            let from = y0 + (y1 - y0) * 65 / 100;
+            let mut dropped = vec![false; n];
+            for y in from..=y1 {
+                for x in 0..p.w {
+                    let i = y * p.w + x;
+                    if !on[i] {
+                        continue;
+                    }
+                    let d: Vec<f64> = (0..3).map(|k| p.px[i][k] as f64 - bg[k]).collect();
+                    let spread = d.iter().cloned().fold(f64::MIN, f64::max) - d.iter().cloned().fold(f64::MAX, f64::min);
+                    let ratio = (p.px[i][0] as f64 + p.px[i][1] as f64 + p.px[i][2] as f64) / 3.0 / lb;
+                    if spread < 16.0 && (0.7..0.98).contains(&ratio) {
+                        on[i] = false;
+                        dropped[i] = true;
+                    }
+                }
+            }
+            // Light grey parts inside the subject were not shadow: whatever the background cannot reach comes back.
+            let mut reach = vec![false; n];
+            let mut stack: Vec<usize> = Vec::new();
+            for x in 0..p.w {
+                stack.push(x);
+                stack.push((p.h - 1) * p.w + x);
+            }
+            for y in 0..p.h {
+                stack.push(y * p.w);
+                stack.push(y * p.w + p.w - 1);
+            }
+            while let Some(i) = stack.pop() {
+                if on[i] || reach[i] {
+                    continue;
+                }
+                reach[i] = true;
+                let (x, y) = (i % p.w, i / p.w);
+                if x > 0 { stack.push(i - 1); }
+                if x + 1 < p.w { stack.push(i + 1); }
+                if y > 0 { stack.push(i - p.w); }
+                if y + 1 < p.h { stack.push(i + p.w); }
+            }
+            for i in 0..n {
+                if dropped[i] && !reach[i] {
+                    on[i] = true;
+                }
+            }
+        }
     }
     // Drop specks: keep connected pieces of at least 0.2% of the subject.
     let total = on.iter().filter(|b| **b).count();

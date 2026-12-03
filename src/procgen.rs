@@ -1122,6 +1122,11 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             if !sd2.positions.is_empty() {
                 parts.push(add_part(s, a, &format!("{name}_siding_2"), sd2, [sc[0] * 0.86, sc[1] * 0.86, sc[2] * 0.86], None)?);
             }
+            for n in parts.iter().filter(|n| n.contains("_siding")) {
+                if let Some(i) = s.scene.index(n) {
+                    s.scene.objects[i].1.mat.double_sided = true;
+                }
+            }
         }
     }
     done(s, a, &made, json!({

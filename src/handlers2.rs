@@ -901,7 +901,7 @@ pub fn op_reference(s: &mut Session, a: &Args) -> R {
     v["view"] = label.clone();
     if let Some(t) = tried {
         v["closest_views"] = json!(t);
-        v["use"] = json!(format!("this is the camera angle the picture was most likely drawn from. Render and compare from it: {{\"op\":\"render\",\"views\":[{label}],\"beside\":\"{image}\"}}. A low score at every angle means the proportions are off, not the angle."));
+        v["use"] = json!(format!("this is the camera angle the picture was most likely drawn from. Render and compare from it: {{\"op\":\"render\",\"views\":[{label}],\"beside\":\"{image}\"}}. A low score at every angle means the proportions are off, not the angle. An outline cannot tell a view from its mirror image or from the opposite side: if the suggested angle shows the back of the model, use the listed angle that shows the side the picture shows."));
     }
     v["path"] = json!(path);
     v["bytes"] = json!(bytes);

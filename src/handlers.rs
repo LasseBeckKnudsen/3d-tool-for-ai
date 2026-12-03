@@ -157,6 +157,31 @@ fn keeping_names<T>(s: &mut Session, name: &str, f: impl FnOnce(&mut Mesh) -> T)
     Ok(r)
 }
 
+/// Between a box and an ellipsoid: every point of a sphere pushed out toward the box by a chosen amount.
+fn op_rounded_box(s: &mut Session, a: &Args) -> R {
+    let size = a.vec3_or_scalar("size")?.unwrap_or(V3::ONE);
+    if size.min_element() <= 0.0 {
+        return Err(err("E_PARAM", "rounded_box: every size component must be greater than 0"));
+    }
+    let round = a.num_or("roundness", 0.5)?.clamp(0.08, 1.0);
+    let seg = a.int_or("segments", 4)?.clamp(2, 32) as u32;
+    let top = a.vec3_or_scalar("top")?.unwrap_or(V3::ONE);
+    guard("rounded_box", (seg * seg * 6) as usize)?;
+    // A cube's grid keeps edge loops where the box's edges are, however round it gets.
+    let mut m = prim::cuboid(V3::splat(2.0), [seg, seg, seg]);
+    let k = 2.0 / round;
+    for p in &mut m.positions {
+        let norm = (p.x.abs().powf(k) + p.y.abs().powf(k) + p.z.abs().powf(k)).powf(1.0 / k);
+        let q = *p / norm.max(1e-12);
+        // `top` narrows (or widens) the upper end: a cabin, a tapering torso, a wedge nose.
+        let f = (q.z + 1.0) * 0.5;
+        *p = V3::new(q.x * (1.0 + (top.x - 1.0) * f), q.y * (1.0 + (top.y - 1.0) * f), q.z) * size * 0.5;
+    }
+    let mut v = create(s, a, "rounded_box", m)?;
+    v["note"] = json!("smooth shading suits it: {\"op\":\"shade\",\"object\":NAME,\"angle\":60}. Overlap several (body, cabin, fenders) and they read as one soft form without a boolean");
+    Ok(v)
+}
+
 fn op_box(s: &mut Session, a: &Args) -> R {
     let size = a.vec3_or_scalar("size")?.unwrap_or(V3::ONE);
     if size.min_element() <= 0.0 {
@@ -1329,7 +1354,9 @@ fn op_render(s: &mut Session, a: &Args) -> R {
     let mut reports = Vec::new();
     for n in &names {
         let m = s.mesh(n)?;
-        reports.push(if opts.issues { Some(analysis::analyze(m, &analysis::Options { self_intersections: m.num_triangles() <= 30_000, max_samples: 0 })) } else { None });
+        // Two-sided sheets (leaves, boards, cards, coloured faces) are open on purpose: no markers on them.
+        let sheet = s.scene.index(n).map_or(false, |i| s.scene.objects[i].1.mat.double_sided);
+        reports.push(if opts.issues && !sheet { Some(analysis::analyze(m, &analysis::Options { self_intersections: m.num_triangles() <= 30_000, max_samples: 0 })) } else { None });
     }
     let mut objs = Vec::new();
     let mut legend_names: Vec<Value> = Vec::new();
@@ -1593,6 +1620,12 @@ pub static OPS: &[OpDef] = &[
         opt("size", "number|vec3", "1", "Edge length, or [x, y, z] sizes."),
         opt("segments", "integer|vec3", "1", "Subdivisions per axis."),
     ], r#"{"op":"box","name":"body","size":[2,1,0.5],"anchor":"bottom"}"#),
+    op!("rounded_box", "create", op_rounded_box, creates, "A soft box: one closed shape anywhere between a sharp box and an ellipsoid, optionally narrower at the top. The basic form of cartoon, toy and clay styles and of anything moulded or inflated: car bodies, cabins and fenders, cushions, torsos, heads, loaves, soap, pebbles, chunky furniture. Use it where a `box` would look too hard and a `sphere` too round. About 190 triangles at the defaults.", [
+        opt("size", "number|vec3", "1", "Overall size, or [x, y, z]."),
+        opt("roundness", "number", "0.5", "1 is an ellipsoid, 0.5 a pillow with clearly flat sides and fat round edges, 0.25 a box with soft edges."),
+        opt("top", "number|vec3", "1", "Scale of the top end against the bottom in x and y, e.g. [0.8, 0.6, 1] for a car cabin that leans in, 0.7 for a tapering torso."),
+        opt("segments", "integer", "4", "Divisions along each edge: 3 is low-poly (108 triangles), 4 smooth enough for most parts (192), 6 for a large hero form (432)."),
+    ], r#"{"op":"rounded_box","name":"body","size":[1.6,3.2,0.9],"roundness":0.45,"anchor":"bottom"}"#),
     op!("plane", "create", op_plane, creates, "Flat grid in the XY plane facing +Z. An open surface: use solidify to give it thickness.", [
         opt("size", "number|[x,y]", "1", "Side length, or [x, y]."),
         opt("segments", "integer", "1", "Subdivisions per side."),
@@ -1888,7 +1921,7 @@ pub static OPS: &[OpDef] = &[
     // ---- object
     op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
         opt("object", "string", "none", "One object."),
-        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff, and [\"*\"] is every object in the scene (to centre or scale a whole model)."),
+        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff, and [\"*\"] is every object that exists when this operation runs, so put it last (to centre or scale a whole model)."),
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
@@ -1935,7 +1968,7 @@ pub static OPS: &[OpDef] = &[
         opt("cutout", "boolean|number", "auto", "Cut away the transparent parts of the texture (leaf and fence cards). On automatically when the texture has transparency; a number sets the alpha threshold."),
         opt("tint", "boolean", "false", "Multiply the texture by the object's colour."),
     ], r##"{"op":"material","object":"window","emission":"#ffd27a","emission_strength":2}"##),
-    op!("join", "object", op_join, mutates, "Combine objects into one object without fusing their surfaces. For one watertight solid use boolean union instead.", [
+    op!("join", "object", op_join, mutates, "Combine objects into one object without fusing their surfaces. An object has ONE colour: the result takes the first object's, so only join parts of the same colour (to hand over a single file, `export` merges by colour on its own). For one watertight solid use boolean union instead.", [
         req("objects", "string[]", "Objects to combine. They are removed."),
         opt("name", "string", "first object's name", "Name of the result."),
     ], r#"{"op":"join","objects":["seat","back"],"name":"chair"}"#),
