@@ -461,6 +461,9 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     if clumpy {
         let total = a.int_or("clumps", 9)?.clamp(1, 60) as usize;
         let vols: Vec<f64> = crowns.iter().map(|c| c.1.x * c.1.y * c.1.z).collect();
+        // Light green above, dark below, judged over the whole crown so the tones read as light from above.
+        let (zl, zh) = crowns.iter().fold((f64::MAX, f64::MIN), |m, c| (m.0.min(c.0.z - c.1.z), m.1.max(c.0.z + c.1.z)));
+        let tone_z = zl + (zh - zl) * 0.42;
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         for (ci, (c, sz)) in crowns.iter().enumerate() {
             let n = ((total as f64 * vols[ci] / vt).round() as usize).max(1);
@@ -472,7 +475,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3);
                 let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
                 let r = small * if k == 0 { 0.95 } else { rng.range(0.55, 0.9) };
-                let centre = *c + dir * (*sz - V3::splat(r * 0.8)).max(V3::splat(small * 0.15));
+                let centre = *c + dir * (*sz - V3::splat(r * 0.6)).max(V3::splat(small * 0.15));
                 let mut put = |centre: V3, r: f64, sub: u32, rng: &mut Rng| {
                     // Small rim clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
                     let mut b = if sub == 0 { prim::uv_sphere(r, 7, 4) } else { prim::icosphere(r, sub) };
@@ -481,7 +484,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                     for p in &mut b.positions {
                         *p = V3::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs, p.z * sq) + centre;
                     }
-                    if centre.z >= c.z { clump_hi.append(&b) } else { clump_lo.append(&b) }
+                    if centre.z >= tone_z { clump_hi.append(&b) } else { clump_lo.append(&b) }
                     clump_count += 1;
                 };
                 put(centre, r, 1, &mut rng);
@@ -1238,13 +1241,15 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         match shape.as_str() {
             "round" => (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt(),
             "pointed" => (std::f64::consts::PI * t.powf(0.62)).sin().max(0.0),
-            "heart" => (std::f64::consts::PI * t.powf(0.45)).sin().max(0.0) * (1.0 - 0.12 * t),
+            // Two round lobes behind the stem end, widest a quarter of the way along, then a point.
+            "heart" => if t < 0.3 { 0.62 + 0.38 * (t / 0.3 * std::f64::consts::FRAC_PI_2).sin() } else { ((1.0 - t) / 0.7).powf(0.8) },
             "blade" => (std::f64::consts::PI * t.powf(0.8)).sin().max(0.0).powf(0.5) * (1.0 - 0.6 * t),
             _ => (std::f64::consts::PI * t).sin().max(0.0).powf(0.75),
         }
     };
     let soil_z = pot_h * 0.9;
     let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
+    let face_toward = a.vec3("face_toward")?.filter(|v| v.length() > 1e-9).map(|v| v.normalize());
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
         let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
@@ -1270,8 +1275,16 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         }).collect();
         let radii: Vec<f64> = (0..=5).map(|k| stem_r * (1.2 - 0.08 * k as f64)).collect();
         stems.append(&prim::tube(&arch, &radii, 5, false, true));
-        let side = d.cross(V3::Z).normalize_or_zero();
-        let up = side.cross(d);
+        let mut side = d.cross(V3::Z).normalize_or_zero();
+        let mut up = side.cross(d);
+        if let Some(ft) = face_toward {
+            let t = ft - d * ft.dot(d);
+            if t.length() > 1e-6 {
+                up = (up * 0.25 + t.normalize() * 0.75).normalize_or_zero();
+                side = d.cross(up).normalize_or_zero();
+                up = side.cross(d);
+            }
+        }
         let b = leaf.positions.len() as u32;
         let spine = |t: f64| tip + d * len * t - V3::Z * droop * len * t * t * 0.5;
         for k in 0..=segs {
@@ -1279,8 +1292,10 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
             let w = half(t) * wid * 0.5;
             let p = spine(t);
             leaf.add_vert(p + up * thick * (std::f64::consts::PI * t).sin());
-            leaf.add_vert(p - side * w + up * fold * w);
-            leaf.add_vert(p + side * w + up * fold * w);
+            // A heart's lobes reach back past the stem end.
+            let back = if shape == "heart" && k == 0 { d * len * -0.1 } else { V3::ZERO };
+            leaf.add_vert(p - side * w + up * fold * w + back);
+            leaf.add_vert(p + side * w + up * fold * w + back);
             if thick > 0.0 {
                 leaf.add_vert(p - up * thick * 0.35 * (std::f64::consts::PI * t).sin());
             }
@@ -1301,6 +1316,20 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
                     m.push_face(&v);
                 }
             };
+            if k == 0 && shape == "heart" {
+                // The notch makes these quads concave at the stem end: split them from that corner.
+                let lo = if thick > 0.0 { r0 + 3 } else { r0 };
+                let l1 = if thick > 0.0 { r1 + 3 } else { r1 };
+                for t in [[r0 + 2, r1 + 2, r1], [r0 + 2, r1, r0], [r0 + 1, r1, r1 + 1], [r0 + 1, r0, r1]] {
+                    leaf.push_face(&t);
+                }
+                if thick > 0.0 {
+                    for t in [[r0 + 2, l1, r1 + 2], [r0 + 2, lo, l1], [r0 + 1, r1 + 1, l1], [r0 + 1, l1, lo]] {
+                        leaf.push_face(&t);
+                    }
+                }
+                continue;
+            }
             quad(&mut leaf, [r0, r0 + 2, r1 + 2, r1]);
             quad(&mut leaf, [r0, r1, r1 + 1, r0 + 1]);
             if thick > 0.0 {
@@ -1309,9 +1338,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
             }
         }
     }
-    if thick > 0.0 {
-        crate::ops::weld(&mut leaf, wid * 1e-6);
-    }
+    crate::ops::weld(&mut leaf, wid * 1e-6);
     let leaf_color = a.color("color")?.unwrap_or([0.3, 0.58, 0.28]);
     let made = add_part(s, a, &name, leaf, leaf_color, Some(60.0))?;
     if thick == 0.0 {
@@ -1597,7 +1624,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
         None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
     };
-    let cuts = if outline.is_some() && !a.has("cuts") { 6 } else { cuts };
+    let cuts = if outline.is_some() && !a.has("cuts") { 9 } else { cuts };
     let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.

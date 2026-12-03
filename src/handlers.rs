@@ -613,9 +613,20 @@ fn op_duplicate(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_delete(s: &mut Session, a: &Args) -> R {
-    let names = group_names(s, a)?;
+    // A wildcard that matches nothing is not an error here: scripts clear "old_*" before rebuilding.
+    let given = match (a.str("object")?, a.strings("objects")?) {
+        (Some(o), None) => vec![o.to_string()],
+        (None, Some(l)) if !l.is_empty() => l,
+        _ => return Err(err("E_MISSING_PARAM", "delete: give 'object' or 'objects'")),
+    };
+    let all = s.scene.names();
+    let (live, empty): (Vec<String>, Vec<String>) = given.into_iter().partition(|g| g.strip_suffix('*').map_or(true, |p| all.iter().any(|n| n.starts_with(p))));
+    let names = if live.is_empty() { Vec::new() } else { expand_names(s, a.op, live)? };
     for n in &names {
         s.remove(n)?;
+    }
+    if !empty.is_empty() {
+        return Ok(json!({"op": "delete", "deleted": names, "matched_nothing": empty, "remaining": s.scene.names()}));
     }
     Ok(json!({"op": "delete", "deleted": names, "remaining": s.scene.names()}))
 }
@@ -1755,7 +1766,7 @@ pub static OPS: &[OpDef] = &[
         opt("name", "string", "auto", "Name of the result."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
     ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
-    op!("blockout", "create", h3::op_blockout, reads, "For a straight front view of a character or creature (not for buildings, vehicles, props, plants or pictures drawn at an angle: build those directly from a proportion sheet). One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
+    op!("blockout", "create", h3::op_blockout, reads, "For a straight front view of a plain character or creature (not for buildings, vehicles, props, plants, pictures drawn at an angle or three-quarter view, or figures with horns, wings, big weapons or wide armour, which it reads as extra limbs: build those directly from a proportion sheet with `skin`). One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
         req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
         opt("height", "number", "1", "Height of the subject in model units."),
         opt("name", "string", "guide", "Name of the guide object. Its files are <name>_start.png and <name>_parts.png."),
@@ -1778,7 +1789,7 @@ pub static OPS: &[OpDef] = &[
         opt("droop", "number", "0.25", "With foliage \"tiers\": how far the rim points hang below the tier, as a share of its radius."),
         opt("notch", "number", "0.3", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
-        opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes."),
+        opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes; each brings two small rim clumps and costs about 165 triangles in all (`max_triangles` limits only the wood). The clumps fill each `crown` ellipsoid out to its surface, lighter green in the upper part of the whole crown and darker below."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
         opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
         opt("skin_resolution", "integer", "130", "Voxel resolution of the fused wood."),        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
@@ -1814,7 +1825,7 @@ pub static OPS: &[OpDef] = &[
         opt("tiles", "integer", "0", "Courses of tiles up each slope (0 for a plain roof). 6 to 9 for chunky stylised shingles, 10 to 16 for a realistic roof."),
         opt("tile_style", "string", "shingles", "\"shingles\": every course is cut into separate tiles with rounded lower corners, shifted half a tile from row to row, slightly uneven, in three tones (NAME_tiles, NAME_tiles_2, NAME_tiles_3). \"courses\": plain overlapping strips."),
         opt("tile_width", "number", "0.85 x course height", "Width of one shingle."),
-        opt("sag", "number", "0", "The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width. Costs triangles: each slope is cut into 6 strips."),
+        opt("sag", "number", "0", "The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width. Costs triangles: each slope is cut into 6 strips. The ridge keeps its height at the two ends and is lowest in the middle, so a gable wall or chimney base that stands away from the ends pokes through: lower it by the sag."),
         opt("sweep", "number", "0", "The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height. Costs triangles: each slope is cut into 4 bands."),
         opt("seed", "integer", "1", "Same seed, same shingle layout."),
         opt("tile_thickness", "number", "half the roof thickness", "How far each course stands up at its lower edge."),
@@ -1852,6 +1863,7 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
         opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
+        opt("face_toward", "vec3", "none", "Roll every blade about its length so its upper face leans toward this direction: [0,-1,0.3] shows the broad faces to the front camera, as a drawn plant does. Without it the faces look up and outward, and leaves at the sides show edge-on from the front."),
         opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
         opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
@@ -1875,7 +1887,7 @@ pub static OPS: &[OpDef] = &[
     op!("rock", "create", crate::procgen::op_rock, creates, "A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.", [
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
-        opt("cuts", "integer", "7, or 6 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
+        opt("cuts", "integer", "7, or 9 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("cracks", "integer", "0, or 2 with outline", "Thin V-shaped creases cut across the largest visible faces, the dark lines a drawn rock has. 1 to 3 on a boulder; about 10 triangles each. 0 turns them off."),
@@ -1917,7 +1929,7 @@ pub static OPS: &[OpDef] = &[
         opt("steps", "integer", "4", "Points along each strand."),
         opt("seed", "integer", "1", "Same seed, same layout."),
     ], r#"{"op":"strands","name":"hair","on":"head","where":"w > 0.45 and ny > -0.2","count":60,"length":[0.08,0.14],"droop":0.8}"#),
-    op!("reshape", "modify", h4::op_reshape, mutates, "Move or delete vertices by a rule written as a small expression. This is the per-vertex scripting step: cut an opening by position, add grooves or waves, flare a hem, flatten a base, taper or bulge by height. Variables: x y z (position), nx ny nz (normal), u v w (0..1 across the object's box in x, y, z), i (vertex number). Functions: sin cos abs sqrt min max pow clamp mix smoothstep noise(x,y,z) if(cond,a,b) and more.", [
+    op!("reshape", "modify", h4::op_reshape, mutates, "Move or delete vertices by a rule written as a small expression. This is the per-vertex scripting step: cut an opening by position, add grooves or waves, flare a hem, flatten a base, taper or bulge by height. Variables: x y z (position), nx ny nz (normal), u v w (0..1 across the object's box in x, y, z), i (vertex number). Functions: sin cos abs sqrt min max pow clamp mix smoothstep atan2(y,x) floor mod noise(x,y,z) if(cond,a,b) and more; angles are in radians. Ribs round an upright stem: \"push\":\"0.03*cos(8*atan2(y,x))\" gives 8 of them.", [
         req("object", "string", "Object to change."),
         opt("where", "expression", "all vertices", "Rule that picks vertices, e.g. \"z > 1.2 and y < 0\" or \"w < 0.1\"."),
         opt("x", "expression", "unchanged", "New x of each picked vertex, e.g. \"x * (1 + 0.3*w)\"."),
