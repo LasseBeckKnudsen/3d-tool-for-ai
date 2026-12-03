@@ -401,7 +401,8 @@ pub fn tube_flat(path: &[V3], radii: &[f64], segments: u32, closed: bool, caps: 
         (next - prev).normalize_or_zero()
     };
     let t0 = tangent(0);
-    let mut normal = if t0.z.abs() < 0.9 { t0.cross(V3::Z).normalize() } else { t0.cross(V3::X).normalize() };
+    // Width runs level and square to the path, so a ribbon that leans outward faces up and out like a leaf.
+    let mut normal = if t0.z.abs() < 0.9995 { t0.cross(V3::Z).normalize() } else { V3::X };
     let mut prev_t = t0;
     for i in 0..n {
         let t = tangent(i);

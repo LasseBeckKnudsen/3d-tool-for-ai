@@ -37,6 +37,9 @@ USAGE
 OPTIONS
   --project P   Load the scene from P before running and save it afterwards, so
                 separate invocations continue the same model. Created if missing.
+                The scene stays between calls: to run a whole build script
+                again from the start, begin its batch with {\"op\":\"reset\"}
+                (or pass \"replace\": true on the parts you rebuild).
   --dir D       Folder that every relative path inside an operation is taken
                 from (images, imports, exports, renders). Default: the current
                 directory. It is not the project file's folder: with

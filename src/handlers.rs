@@ -365,6 +365,12 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
         }
     }
     let mut v = create(s, a, "tube", prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide))?;
+    if flat < 0.95 {
+        let t0 = (path[1] - path[0]).normalize_or_zero();
+        let w0 = wide.map(|w| w - t0 * w.dot(t0)).filter(|w| w.length() > 1e-6).unwrap_or(if t0.z.abs() < 0.9995 { t0.cross(V3::Z) } else { V3::X }).normalize_or_zero();
+        let r = |x: f64| (x * 100.0).round() / 100.0;
+        v["width_runs"] = json!({"direction_at_start": [r(w0.x), r(w0.y), r(w0.z)], "note": "the flat side faces square to this and to the path. Pass \"wide\": [x, y, z] to turn it: for a leaf, the level direction across the leaf"});
+    }
     if tight > 0 {
         v["warning"] = json!(format!("the path bends tighter than the tube is thick at {tight} point(s), so the inside of the bend folds through itself. Spread the bend over more path points (a quarter turn needs 3 or 4), move the points further apart, or add \"smooth\": 2"));
     }
@@ -940,6 +946,10 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
     if (after - before).abs() <= before.abs() * 1e-9 {
         extra["warning"] = json!("the volume did not change: the tool probably does not overlap the target. Check positions with `measure`");
     }
+    let (tb, ta) = (s.mesh(name)?.num_triangles(), m.num_triangles());
+    if ta > 300 && ta as f64 > tb as f64 * 1.5 {
+        extra["triangles"] = json!(format!("{tb} before, {ta} after: the cut edges of curved tools add many small triangles. {{\"op\":\"optimize\",\"object\":\"{name}\",\"ratio\":0.5}} compares ways to take them back (planar is lossless); cutters with fewer segments cost less"));
+    }
     s.set_mesh(name, m)?;
     if !a.bool_or("keep_tools", false)? {
         for t in &tools {
@@ -1363,6 +1373,9 @@ fn op_render(s: &mut Session, a: &Args) -> R {
         "legend": legend,
         "issue_markers_drawn": flagged,
     });
+    if let Some(bp) = a.str("beside")? {
+        v["measure_it"] = json!(format!("eyes miss proportion errors. {{\"op\":\"reference\",\"image\":\"{bp}\",\"view\":\"auto\"}} finds the picture's camera angle and says in numbers where the outline is too wide, narrow, tall or short; run it once the main forms exist and again before export"));
+    }
     if let Some((_, n)) = highlight {
         v["highlighted_faces"] = json!(n);
         v["highlight_note"] = json!(if n == 0 { "the selection matched no faces" } else { "orange faces are the ones the selection matches; grey faces are not selected" });
@@ -1593,7 +1606,7 @@ pub static OPS: &[OpDef] = &[
         opt("closed", "boolean", "false", "Join the last point back to the first."),
         opt("caps", "boolean", "true", "Close the two ends (ignored when closed)."),
         opt("flat", "number", "1", "Thickness divided by width. 1 is round; 0.3 gives a ribbon. With tapering radii this makes hair locks, leaves, blades, straps, fins."),
-        opt("wide", "[x,y,z]", "sideways", "Direction the width runs in when flat (default: horizontal, across the path)."),
+        opt("wide", "[x,y,z]", "level, across the path", "Direction the width runs in when flat. Default: level (no z) and square to the path's first segment, so a ribbon leaning outward from a stem faces up and out like a leaf; [1,0,0] for a path that starts straight up. The result reports the direction used."),
     ], r#"{"op":"tube","name":"handle","path":[[0,0,0],[0.5,0,0.3],[0.5,0,1],[0,0,1.3]],"radius":0.08,"smooth":2}"#),
     op!("mesh", "create", op_mesh, creates, "Build an object from raw vertices and faces. Wind each face counter-clockwise seen from outside.", [
         req("vertices", "[[x,y,z],...]", "Vertex positions."),
@@ -1728,7 +1741,9 @@ pub static OPS: &[OpDef] = &[
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
         opt("cuts", "integer", "7", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull."),
-        opt("cracks", "integer", "2", "V-shaped notches and splits cut into the stone so it is not a convex gem: 0 for a smooth pebble, 4 to 6 for a craggy, broken stone."),
+        opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
+        opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
+        opt("cracks", "integer", "0", "Shallow V-shaped creases cut across faces. 1 to 3 on a large boulder; they cost about 10 triangles each."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),

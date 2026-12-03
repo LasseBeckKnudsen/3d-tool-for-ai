@@ -1246,8 +1246,35 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let cuts = a.int_or("cuts", 7)?.min(60) as usize;
     let rough = a.num_or("roughness", 0.35)?.clamp(0.0, 0.9);
     let sink = a.num_or("sink", 0.18)?.clamp(0.0, 0.8);
-    // Points on a lumpy ellipsoid; the hull of them is the raw stone.
-    let pts: Vec<V3> = (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect();
+    // Points on a lumpy ellipsoid, or a drawn front outline given depth; the hull of them is the raw stone.
+    let outline = if a.has("outline") { Some(crate::handlers::points2(a, "outline")?) } else { None };
+    let pts: Vec<V3> = match &outline {
+        Some(o) => {
+            if o.len() < 3 {
+                return Err(err("E_PARAM", "rock: 'outline' needs at least 3 [x, z] points: the stone's silhouette seen from the front"));
+            }
+            let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+            for p in o {
+                lo = (lo.0.min(p.0), lo.1.min(p.1));
+                hi = (hi.0.max(p.0), hi.1.max(p.1));
+            }
+            let (cx, cz) = ((lo.0 + hi.0) * 0.5, (lo.1 + hi.1) * 0.5);
+            let depth = a.num_or("depth", (hi.0 - lo.0).min(hi.1 - lo.1) * 0.9)?.max(1e-6);
+            let mut v = Vec::new();
+            for p in o {
+                // The outline itself sits near the middle depth; smaller copies of it make the front and back faces.
+                v.push(V3::new(p.0, depth * rng.range(-0.22, 0.22), p.1));
+                for side in [-1.0, 1.0] {
+                    let k = rng.range(0.45, 0.75);
+                    v.push(V3::new(cx + (p.0 - cx) * k, side * depth * rng.range(0.38, 0.5), cz + (p.1 - cz) * k));
+                }
+            }
+            v
+        }
+        None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
+    };
+    let cuts = if outline.is_some() && !a.has("cuts") { 0 } else { cuts };
+    let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.
     for _ in 0..cuts {
@@ -1263,7 +1290,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
     }
     // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
-    let cracks = a.int_or("cracks", 2)?.clamp(0, 12) as usize;
+    let cracks = a.int_or("cracks", 0)?.clamp(0, 12) as usize;
     let big = size.max_element();
     for _ in 0..cracks {
         let mut n = rng.unit();
@@ -1275,9 +1302,9 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         let ang = rng.range(0.0, std::f64::consts::PI);
         let t = u * ang.cos() + v * ang.sin();
         let w = n.cross(t).normalize();
-        let (len, wid, depth) = (big * rng.range(0.45, 0.9), big * rng.range(0.07, 0.14), reach * rng.range(0.25, 0.5));
+        let (len, wid, depth) = (big * rng.range(0.45, 0.9), big * rng.range(0.05, 0.09), reach * rng.range(0.1, 0.2));
         let p = n * reach + t * big * rng.range(-0.15, 0.15);
-        let out = n * reach * 0.4;
+        let out = n * reach * 0.25;
         let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.3, p - n * depth - t * len * 0.3];
         if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
             if let Ok(c) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
@@ -1312,7 +1339,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
             if n.z > 1.0 - moss * 0.75 {
                 let vs = m.face(f);
                 let c = vs.iter().map(|&v| m.positions[v as usize]).sum::<V3>() / vs.len() as f64;
-                let ids: Vec<u32> = vs.iter().map(|&v| moss_mesh.add_vert(c + (m.positions[v as usize] - c) * 0.86 + n * lift)).collect();
+                let ids: Vec<u32> = vs.iter().map(|&v| moss_mesh.add_vert(c + (m.positions[v as usize] - c) * 0.97 + n * lift)).collect();
                 moss_mesh.push_face(&ids);
             }
         }
@@ -1321,7 +1348,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
-        "next": "another `seed` gives another stone; `cuts` adds planes, `cracks` adds V-shaped notches and splits (0 for a smooth pebble, 4 to 6 for a broken, craggy stone), `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
+        "next": "another `seed` gives another stone; `cuts` adds planes, `outline` takes the stone's silhouette from the picture as [x, z] points, `cracks` adds shallow V-shaped creases, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
     if !moss_mesh.positions.is_empty() {
         let mn = add_part(s, a, &format!("{name}_moss"), moss_mesh, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]), None)?;
         if let Some(i) = s.scene.index(&mn) {
