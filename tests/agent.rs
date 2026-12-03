@@ -521,10 +521,28 @@ fn image_start_and_detail_guidance() {
     let r = run(&mut s, json!({"op": "blockout", "image": "ref.png", "height": 2}));
     assert_eq!(r["guide"], "guide");
     assert!(r["parts"].as_array().unwrap().len() >= 2, "{r}");
+    // The guide comes with the limbs it was built from, and they can be edited and rebuilt.
+    let mut limbs = r["limbs"].clone();
+    assert!(limbs.as_array().unwrap().len() >= 1, "{r}");
+    limbs[0]["depth"] = json!(1.0);
+    let rebuilt = run(&mut s, json!({"op": "skin", "image": "ref.png", "height": 2, "name": "guide", "replace": true, "limbs": limbs}));
+    assert_eq!(rebuilt["result"]["watertight"], true, "{rebuilt}");
+    // A skin by hand: two limbs become one closed body.
+    let hand = run(&mut s, json!({"op": "skin", "name": "hand_made", "limbs": [
+        {"name": "torso", "path": [[0, 0, 0.8], [0, 0, 1.3]], "radii": [0.16, 0.19], "depth": 0.65},
+        {"name": "arm", "path": [[-0.18, 0, 1.3], [-0.6, 0, 1.0]], "radii": [0.07, 0.045]}]}));
+    assert_eq!(hand["result"]["watertight"], true, "{hand}");
+    assert_eq!(run(&mut s, json!({"op": "inspect", "object": "hand_made"}))["counts"]["components"], 1);
+    run(&mut s, json!({"op": "delete", "object": "hand_made"}));
     assert!(r["picture"].as_str().unwrap().ends_with("guide_start.png"));
     let g = run(&mut s, json!({"op": "inspect", "object": "guide"}));
     assert!((r["result"]["size"][2].as_f64().unwrap() - 2.0).abs() < 0.08, "{r}");
-    assert!(g["material"]["texture"].is_string());
+    assert!(g["material"].get("texture").is_none(), "the guide is a plain shape");
+    // With a side picture the depth follows it.
+    run(&mut s, json!({"op": "draw_texture", "path": "side.png", "size": 160, "background": "#ffffff", "shapes": [{"rect": [0.45, 0.05, 0.55, 0.91], "color": "#7a5a2a"}]}));
+    let r2 = run(&mut s, json!({"op": "blockout", "image": "ref.png", "side": "side.png", "height": 2, "name": "g2"}));
+    let depth = r2["result"]["size"][1].as_f64().unwrap();
+    assert!((depth - 0.233).abs() < 0.06, "{r2}");
     assert_eq!(fail(&mut s, json!({"op": "blockout", "image": "missing.png"})), "E_IO");
 
     // Sculpt: a mirrored bulge moves vertices outward on both sides.

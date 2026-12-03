@@ -19,3 +19,5 @@ pub mod uv;
 pub mod imgcmp;
 pub mod handlers2;
 pub mod handlers3;
+pub mod handlers4;
+pub mod skeleton;

@@ -9,6 +9,7 @@ use crate::ops as mo;
 use crate::primitives as prim;
 use crate::handlers2 as h2;
 use crate::handlers3 as h3;
+use crate::handlers4 as h4;
 use crate::render::{self, Mode, RenderObject, RenderOpts, View};
 use crate::select::select_faces;
 use crate::session::{opt, req, Args, KilnError, OpDef, Session, CREATE_PARAMS, P, R};
@@ -864,8 +865,17 @@ fn op_trim(s: &mut Session, a: &Args) -> R {
         return Err(err("E_GEOMETRY", "trim: nothing is left on that side of the plane").hint("the kept side is the one the normal points to; flip the normal or move the point"));
     }
     m = mo::merge_coplanar(&m, 0.5);
+    let before = s.mesh(name)?.bbox();
     s.set_mesh(name, m)?;
-    done(s, a, name, json!({}))
+    let mut extra = json!({"kept": "the side the normal points to"});
+    if let (Some((l0, h0)), Some((l1, h1))) = (before, s.mesh(name)?.bbox()) {
+        let (v0, v1) = ((h0 - l0).max(V3::splat(1e-9)), h1 - l1);
+        let share = (v1.x * v1.y * v1.z) / (v0.x * v0.y * v0.z);
+        if share < 0.35 {
+            extra["warning"] = json!(format!("only about {:.0}% of the object's bounding box is left. If the wrong side was kept, undo and flip the normal", share * 100.0));
+        }
+    }
+    done(s, a, name, extra)
 }
 
 fn op_repair(s: &mut Session, a: &Args) -> R {
@@ -1475,6 +1485,8 @@ pub static OPS: &[OpDef] = &[
         opt("colors", "integer", "6", "Colour areas to look for; use the same value as in `segment`."),
         opt("min_area", "number", "0.012", "As in `segment`."),
         opt("puff", "number", "1", "Inflate only: thickness multiplier."),
+        opt("flatten", "number", "0.5", "Inflate only: how much flatter wide areas are than narrow ones, 0 to 0.95. 0 is a pure balloon; higher keeps limbs round but makes a chest or a canopy less deep."),
+        opt("side", "string", "none", "Inflate only: a second picture of the same subject from its right side (subject facing left in the picture). The depth at every height then comes from it instead of being guessed."),
         opt("shared_body", "boolean", "true with parts", "Inflate only: thickness comes from the whole subject's outline, so parts join into one smooth body. False puffs each area on its own."),
         opt("resolution", "integer", "90", "Inflate only: grid cells along the longest side (24 to 260). Higher follows the outline more closely and makes more triangles."),
         opt("smooth", "integer", "2", "Inflate only: smoothing passes."),
@@ -1501,17 +1513,30 @@ pub static OPS: &[OpDef] = &[
         opt("name", "string", "auto", "Name of the result."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
     ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
-    op!("blockout", "create", h3::op_blockout, reads, "START HERE when there is a reference picture. One call builds a guide with the picture's exact front outline (inflated into a rounded solid and painted with the picture), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
+    op!("blockout", "create", h3::op_blockout, reads, "START HERE when there is a reference picture. One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
         req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
         opt("height", "number", "1", "Height of the subject in model units."),
         opt("name", "string", "guide", "Name of the guide object. Its files are <name>_start.png and <name>_parts.png."),
         opt("colors", "integer", "6", "How many colour groups the part map looks for."),
         opt("min_area", "number", "0.012", "Smallest part, as a share of the subject. Smaller specks merge into a neighbour."),
-        opt("puff", "number", "1", "Thickness of the guide front to back. Below 1 is flatter."),
+        opt("side", "string", "none", "A second picture from the subject's right side (subject facing left in the picture). With it the guide's depth is real; without it the depth is a guess."),
+        opt("puff", "number", "1", "With a side picture only: thickness multiplier."),
+        opt("flatten", "number", "0.5", "With a side picture only: unused unless the side picture has gaps."),
         opt("depth", "number", "none", "Cap on the guide's thickness in model units."),
         opt("resolution", "integer", "90", "Grid cells along the longer side: higher follows the outline more closely and costs triangles."),
         opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject."),
     ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7}"#),
+    op!("skin", "create", h4::op_skin, creates, "One connected body from a skeleton of limbs: every limb is a path of points with a radius at each point, and all of them are fused into a single smooth skin with rounded joints. Round from every angle, unlike an inflated outline. With `image` the limbs are read from the picture (its medial-axis skeleton: torso, head, arms, legs at their real positions and widths); the result lists the limbs so you can correct depth and positions, add limbs and run it again.", [
+        opt("image", "string", "none", "Reference picture seen from the front, on a plain background. Limbs are read from it when `limbs` is not given, and the front outline is trimmed to it."),
+        opt("limbs", "object[]", "from the image", "Each limb: {\"name\":\"arm_left\",\"path\":[[x,y,z],...],\"radii\":[r,...] or one number,\"depth\":1,\"color\":\"#rrggbb\"}. `depth` is front-to-back thickness as a share of the width, one number or one per point: 1 is round, 0.6 is a flattish chest."),
+        opt("height", "number", "1", "With `image`: height of the subject in model units."),
+        opt("outline", "boolean", "false", "With `image`: also trim the front of the skin to the picture's exact outline. Follows clothes and hair tufts exactly from the front but leaves a cut rim; off gives a clean rounded body."),
+        opt("blend", "number", "2 voxels", "How far joints between limbs are rounded, in model units."),
+        opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
+        opt("smooth", "integer", "2", "Relaxation passes on the result."),
+        opt("colors", "boolean", "false", "Off: a plain shape. On: flat colours on the skin, taken from the picture's colour areas (with `image`) or from each limb's `color`."),
+        opt("threshold", "number", "40", "With `image`: background separation, as in trace."),
+    ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
         opt("front", "string", "none", "Image seen from the front (looking along +Y)."),
         opt("right", "string", "none", "Image seen from the right side (looking along -X)."),
@@ -1676,6 +1701,7 @@ pub static OPS: &[OpDef] = &[
         opt("strength", "number", "0.3 x radius", "Distance moved at the centre of the brush, in model units. For smooth, flatten and pinch it is an amount from 0 to 1."),
         opt("direction", "vec3", "none", "Direction for mode push."),
         opt("mirror", "string", "none", "\"x\", \"y\" or \"z\": repeat the stroke mirrored across that axis, for symmetric subjects."),
+        opt("snap", "boolean", "true", "Move each stroke point onto the nearest point of the surface first, so rough coordinates are enough."),
     ], r#"{"op":"sculpt","object":"trunk","path":[[0.3,-0.4,0.2],[0.25,-0.42,1.2]],"radius":0.08,"strength":-0.05}"#),
     op!("twist", "edit", op_twist, mutates, "Twist the mesh around an axis, progressively along its length.", [OBJ, req("angle", "number", "Total twist in degrees from one end to the other."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"twist","object":"column","angle":90}"#),
     op!("taper", "edit", op_taper, mutates, "Scale the cross-section progressively along an axis.", [OBJ, req("factor", "number", "Scale at the far end of the axis; the near end stays at 1. 0 comes to a point."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"taper","object":"leg","factor":0.5}"#),
@@ -1995,5 +2021,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a guide with the picture's exact outline, the picture's parts with sizes and colours, and a render beside the reference. Fit everything to it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}";
+pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

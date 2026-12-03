@@ -45,8 +45,8 @@ EXIT CODES
 
 START
   With a reference picture, begin with the blockout operation: it builds a
-  guide with the picture's exact outline, lists the picture's parts with sizes
-  and colours, and renders it beside the reference:
+  base body from the picture's skeleton (editable limbs), lists the picture's
+  parts with sizes and colours, and renders it beside the reference:
     kiln do '{"op":"blockout","image":"ref.jpg","height":1.7}' --project m.kiln
   Plain boxes, spheres and cylinders are for blocking out only; the steps from
   blockout to finished asset: kiln do '{"op":"guide","topic":"detail"}'

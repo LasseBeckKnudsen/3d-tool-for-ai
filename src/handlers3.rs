@@ -20,15 +20,7 @@ fn color_value(v: &Value) -> Option<[f32; 3]> {
 }
 
 fn targets(s: &Session, a: &Args) -> Result<Vec<String>, KilnError> {
-    let names = match (a.str("object")?, a.strings("objects")?) {
-        (Some(o), None) => vec![o.to_string()],
-        (None, Some(l)) if !l.is_empty() => l,
-        _ => return Err(err("E_MISSING_PARAM", format!("{}: give 'object' or 'objects'", a.op))),
-    };
-    for n in &names {
-        s.scene.index(n).ok_or_else(|| s.not_found(n))?;
-    }
-    Ok(names)
+    crate::handlers::group_names(s, a)
 }
 
 fn unit(a: &Args, key: &str) -> Result<Option<f32>, KilnError> {
@@ -447,6 +439,46 @@ fn inflate_mesh(shape: &dyn Fn(f64, f64) -> bool, field: &[f32], gw: usize, gh: 
     remesh::surface_nets_with(&g, Some(&inside))
 }
 
+/// Wide areas are flatter than they are wide (a chest is not as deep as it is broad), narrow
+/// ones stay round (an arm). Compresses the half-thickness above a reference value.
+fn flatten_field(field: &mut [f32], reference: f32, amount: f32) {
+    if amount <= 0.0 || reference <= 0.0 {
+        return;
+    }
+    let e = 1.0 - amount.clamp(0.0, 0.95);
+    for v in field.iter_mut() {
+        if *v > reference {
+            *v = reference * (*v / reference).powf(e);
+        }
+    }
+}
+
+/// Like `inflate_mesh`, but the slab at each point is given directly as (centre y, half depth).
+fn inflate_slab(shape: &dyn Fn(f64, f64) -> bool, slab: &dyn Fn(f64, f64) -> (f64, f64), yrange: (f64, f64), gw: usize, gh: usize, origin: (f64, f64), cell: f64) -> Mesh {
+    let ny = (((yrange.1 - yrange.0) / cell).ceil() as usize + 6).max(6);
+    let n = [gw + 4, ny, gh + 4];
+    let org = V3::new(origin.0 - 2.0 * cell, yrange.0 - 3.0 * cell, origin.1 - (gh as f64 + 2.0) * cell);
+    let mut g = remesh::Grid::new(n, org, cell);
+    let inside = |p: V3| -> bool {
+        if !shape(p.x, p.z) {
+            return false;
+        }
+        let (c, h) = slab(p.x, p.z);
+        (p.y - c).abs() < h
+    };
+    for k in 0..n[2] {
+        for j in 0..n[1] {
+            for i in 0..n[0] {
+                if inside(g.node(i, j, k)) {
+                    let id = g.idx(i, j, k);
+                    g.inside[id] = true;
+                }
+            }
+        }
+    }
+    remesh::surface_nets_with(&g, Some(&inside))
+}
+
 /// `trace` in inflate mode, and any `trace` that names regions.
 pub fn trace_inflate(s: &mut Session, a: &Args) -> R {
     let use_regions = a.has("region") || a.bool_or("parts", false)?;
@@ -474,6 +506,12 @@ pub fn trace_inflate(s: &mut Session, a: &Args) -> R {
     let grid_of = |on: &dyn Fn(usize) -> bool| -> Vec<bool> { (0..gw * gh).map(|c| to_px(c % gw, c / gw).map_or(false, |i| on(i))).collect() };
     let whole = grid_of(&|i| mask.on[i]);
     let max_half = max_depth.map_or(f64::INFINITY, |d| d * 0.5);
+    let flat = a.num_or("flatten", 0.5)?.clamp(0.0, 0.95) as f32;
+    let puffed = |inside: &[bool]| -> Vec<f32> {
+        let mut f = imgcmp::puff(inside, gw, gh);
+        flatten_field(&mut f, (0.06 * height / cell) as f32, flat);
+        f
+    };
     let px_at = |x: f64, z: f64| -> Option<usize> {
         let (px, py) = (fr.cx + x / fr.s, fr.y1 - z / fr.s);
         (px >= 0.0 && py >= 0.0 && (px as usize) < pic.w && (py as usize) < pic.h).then(|| py as usize * pic.w + px as usize)
@@ -483,12 +521,69 @@ pub fn trace_inflate(s: &mut Session, a: &Args) -> R {
         m
     };
     if !use_regions {
-        let field = imgcmp::puff(&whole, gw, gh);
-        let m = finish(inflate_mesh(&|x, z| px_at(x, z).map_or(false, |i| mask.on[i]), &field, gw, gh, origin, cell, puff, max_half));
+        let field = puffed(&whole);
+        let shape = |x: f64, z: f64| px_at(x, z).map_or(false, |i| mask.on[i]);
+        let mut with_side = false;
+        let m = if let Some(sp) = a.str("side")? {
+            // A side picture gives the real depth: at each height the cross-section keeps its
+            // rounded front-view profile but is stretched to the side picture's extent.
+            let sp = s.resolve(sp);
+            let sdata = std::fs::read(&sp).map_err(|e| err("E_IO", format!("trace: cannot read {}: {e}", sp.display())))?;
+            let spic = imgcmp::load(&sdata).map_err(|e| err("E_IO", format!("trace: {e}")))?;
+            let smask = imgcmp::mask(&spic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
+            let sf = Frame::of(&smask, height).ok_or_else(|| err("E_GEOMETRY", "trace: no subject found in the side image"))?;
+            // Per pixel row of the side picture: (centre y, half depth) in model units.
+            let rows: Vec<Option<(f64, f64)>> = (0..spic.h)
+                .map(|y| {
+                    let row = &smask.on[y * spic.w..(y + 1) * spic.w];
+                    let (a0, a1) = (row.iter().position(|b| *b)?, row.iter().rposition(|b| *b)?);
+                    Some((sf.x((a0 + a1) as f64 * 0.5), ((a1 - a0) as f64 * 0.5 * sf.s).max(cell * 0.5)))
+                })
+                .collect();
+            let side_at = |z: f64| -> Option<(f64, f64)> {
+                let y = sf.y1 - z / sf.s;
+                if y < 0.0 { None } else { rows.get(y as usize).copied().flatten() }
+            };
+            // Largest front-view thickness in each grid row, lightly blurred, to normalise against.
+            let raw: Vec<f32> = (0..gh).map(|j| field[j * gw..(j + 1) * gw].iter().copied().fold(0f32, f32::max)).collect();
+            let rowmax: Vec<f32> = (0..gh).map(|j| (j.saturating_sub(1)..(j + 2).min(gh)).map(|q| raw[q]).fold(0f32, f32::max).max(1e-3)).collect();
+            let bil = |x: f64, z: f64| -> f64 {
+                let (fx, fy) = ((x - origin.0) / cell - 0.5, (origin.1 - z) / cell - 0.5);
+                let (x0, y0) = (fx.floor(), fy.floor());
+                let (tx, ty) = (fx - x0, fy - y0);
+                let at = |xi: f64, yi: f64| -> f64 { if xi < 0.0 || yi < 0.0 || xi >= gw as f64 || yi >= gh as f64 { 0.0 } else { field[yi as usize * gw + xi as usize] as f64 } };
+                (at(x0, y0) * (1.0 - tx) + at(x0 + 1.0, y0) * tx) * (1.0 - ty) + (at(x0, y0 + 1.0) * (1.0 - tx) + at(x0 + 1.0, y0 + 1.0) * tx) * ty
+            };
+            let slab = |x: f64, z: f64| -> (f64, f64) {
+                let j = (((origin.1 - z) / cell) as isize).clamp(0, gh as isize - 1) as usize;
+                let rel = (bil(x, z) / rowmax[j] as f64).clamp(0.0, 1.0);
+                match side_at(z) {
+                    // Square root keeps the section full and round rather than pointed.
+                    Some((c, h)) => (c, h * rel.sqrt().max(0.05)),
+                    None => (0.0, bil(x, z) * cell),
+                }
+            };
+            let (mut y0, mut y1) = (f64::MAX, f64::MIN);
+            for r in rows.iter().flatten() {
+                y0 = y0.min(r.0 - r.1);
+                y1 = y1.max(r.0 + r.1);
+            }
+            with_side = true;
+            finish(inflate_slab(&shape, &slab, (y0, y1), gw, gh, origin, cell))
+        } else {
+            finish(inflate_mesh(&shape, &field, gw, gh, origin, cell, puff, max_half))
+        };
         if m.num_faces() == 0 {
             return Err(no_subject());
         }
         let mut v = create(s, a, "trace", m)?;
+        if with_side {
+            v["mode"] = json!("inflate");
+            v["depth_from"] = json!("side picture");
+            v["note"] = json!("the front outline comes from `image` and the depth at every height from `side`, with rounded cross-sections between them. Front and side silhouettes both match their pictures");
+            return Ok(v);
+        }
+        v["depth_from"] = json!("a guess: there is no side picture");
         v["mode"] = json!("inflate");
         v["note"] = json!("the outline is puffed up like a balloon: round where the shape is wide, thin where it is narrow, symmetric front to back, standing in the XZ plane. Thickness is a guess: scale Y with `transform`, or pass `puff` or `depth`. `segment` splits the picture into coloured parts that can be inflated one by one");
         return Ok(v);
@@ -496,7 +591,7 @@ pub fn trace_inflate(s: &mut Session, a: &Args) -> R {
     let rg = imgcmp::segment(&pic, &mask, a.int_or("colors", 6)?.clamp(2, 24) as usize, a.num_or("min_area", 0.012)?.clamp(0.0, 0.5));
     let parts = a.bool_or("parts", false)?;
     let shared = a.bool_or("shared_body", parts)?;
-    let body = if shared { Some(imgcmp::puff(&whole, gw, gh)) } else { None };
+    let body = if shared { Some(puffed(&whole)) } else { None };
     let known = || rg.list.iter().map(|r| r.id.to_string()).collect::<Vec<_>>().join(", ");
     let groups: Vec<Vec<u16>> = if parts {
         rg.list.iter().map(|r| vec![r.id]).collect()
@@ -523,7 +618,7 @@ pub fn trace_inflate(s: &mut Session, a: &Args) -> R {
         let field = match &body {
             Some(f) => f,
             None => {
-                field_own = imgcmp::puff(&grid_of(&|i| rmask.on[i]), gw, gh);
+                field_own = puffed(&grid_of(&|i| rmask.on[i]));
                 &field_own
             }
         };
@@ -737,14 +832,21 @@ fn blockout_steps(s: &mut Session, a: &Args) -> R {
         }
         s.exec(&op)
     };
-    let mut tr = json!({"op": "trace", "image": image, "mode": "inflate", "height": height, "name": name, "replace": true});
-    for k in ["puff", "depth", "resolution"] {
+    let has_side = a.has("side");
+    // With a side picture the depth is measured; without one the body is built from the
+    // picture's skeleton, so limbs are round and the result can be corrected limb by limb.
+    let mut tr = if has_side {
+        json!({"op": "trace", "image": image, "mode": "inflate", "height": height, "name": name, "replace": true, "color": "#b9b4ac"})
+    } else {
+        json!({"op": "skin", "image": image, "height": height, "name": name, "replace": true})
+    };
+    for k in if has_side { &["puff", "depth", "resolution", "side", "flatten"][..] } else { &["resolution"][..] } {
         if let Some(v) = a.get(k) {
-            tr[k] = v.clone();
+            tr[*k] = v.clone();
         }
     }
     let built = step(s, tr)?;
-    step(s, json!({"op": "project_texture", "object": name, "image": image}))?;
+
     let mut sg = json!({"op": "segment", "image": image, "height": height, "path": format!("{name}_parts.png")});
     for k in ["colors", "min_area"] {
         if let Some(v) = a.get(k) {
@@ -753,14 +855,15 @@ fn blockout_steps(s: &mut Session, a: &Args) -> R {
     }
     let seg = step(s, sg)?;
     let info = s.exec(&json!({"op": "reference_info", "image": image, "bands": 8})).ok();
-    let pic = s.exec(&json!({"op": "render", "objects": [name], "beside": image, "views": ["front", "right", "iso"], "size": 384, "path": format!("{name}_start.png")}))?;
+    let pic = s.exec(&json!({"op": "render", "objects": [name], "beside": image, "views": ["front", "right", {"azimuth": 35, "elevation": 15}, "back"], "size": 384, "path": format!("{name}_start.png")}))?;
     let mut v = json!({
         "op": "blockout", "guide": name, "result": built["result"],
-        "picture": pic["path"], "parts_map": seg["path"], "parts": seg["regions"],
+        "picture": pic["path"], "parts_map": seg["path"], "parts": seg["regions"], "limbs": built["limbs"],
         "how_to_use": [
-            format!("Open `picture` now. '{name}' has the reference's exact front outline, {height} tall, standing on z = 0 and centred on x = 0, with the picture painted on it. It is your template for every proportion: no size in the model should be guessed from here on."),
+            format!("Open `picture` now. '{name}' is a plain grey base shape, {height} tall, standing on z = 0 and centred on x = 0, with its limbs at the positions and widths the picture shows. It is your template for proportions: no width or height in the model should be guessed from here on. It is a body, not the finished model: clothes, hair, face and gear are yours to add."),
+            if has_side { "Its depth comes from the side picture, so the side outline is right too.".to_string() } else { format!("Its DEPTH IS A GUESS: one front picture says nothing about front-to-back. The guide was built from the picture's skeleton, listed in `limbs`: each limb is a path of [x, y, z] points with a radius at each point and a `depth` (thickness front to back as a share of the width). Everything lies flat at y = 0. LOOK AT THE RIGHT VIEW, then correct it the way the subject really is and rebuild: {{\"op\":\"skin\",\"image\":...,\"height\":{height},\"name\":\"{name}\",\"replace\":true,\"limbs\":[...edited...]}}. Typical corrections for a character: head depth 1 and its points 0.02 to 0.05 forward (negative y); chest depth 0.6 to 0.75; feet: add points that run forward to negative y; add limbs the front view hides (nose, hair mass at the back, a tail, a backpack). Or pass a side picture as \"side\" if one exists.") },
             "`parts` lists each coloured area of the picture with its colour and its extent in model units (x across, z up); `parts_map` shows the numbers. Read the position, size and colour of each part from there.",
-            format!("Organic subject seen from the front (character, creature, tree, plant): keep building ON the guide. Split it into real parts with {{\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[ids],\"height\":{height}}} per part or \"parts\": true for all, give each part its true depth (`transform` scale on Y, `sculpt`), then add what a front view cannot show: nose, hair volume, feet pointing forward, the back."),
+            format!("Organic subject seen from the front (character, creature, tree, plant): keep building ON the guide. First correct its limbs as described above and rebuild it. Then add each visible part over it at the position, size and colour `parts` gives: clothing as shells slightly larger than the body under them (a `lathe` or `tube` with radii a little above the limb's, or {{\"op\":\"trace\",\"image\":...,\"mode\":\"inflate\",\"region\":[ids],\"height\":{height}}} for a part with a distinctive outline), then hair, face, hands and feet with real form (`skin` again for fingers and locks, `sculpt` for the face)."),
             format!("Hard subject or a three-quarter view (vehicle, building, prop): use the guide for proportions and colours only. Build the parts properly (prism outlines, lathe, boolean cuts, bevels), compare with {{\"op\":\"render\",\"beside\":...}}, then delete '{name}' before export."),
             "Then work down the detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}. A model made of untouched boxes, spheres and cylinders is a blockout, not a finished asset.",
         ],
@@ -826,6 +929,19 @@ pub fn op_sculpt(s: &mut Session, a: &Args) -> R {
         strokes.push((path.iter().map(|p| flip(*p, ax)).collect(), dir.map(|d| flip(d, ax))));
     }
     let mut m = s.mesh(&name)?.clone();
+    // Stroke points only need to be near the surface: each is moved onto it.
+    if a.bool_or("snap", true)? {
+        let bvh = crate::bvh::Bvh::build(&m);
+        for (stroke, _) in strokes.iter_mut() {
+            for p in stroke.iter_mut() {
+                if let Some(h) = bvh.closest(*p) {
+                    if h.dist <= radius * 4.0 {
+                        *p = h.point;
+                    }
+                }
+            }
+        }
+    }
     let mut moved = 0usize;
     for (stroke, dir) in &strokes {
         let normals = m.vertex_normals();
