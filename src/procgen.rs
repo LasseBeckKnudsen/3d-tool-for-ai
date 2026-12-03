@@ -800,6 +800,23 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             }
         }
     }
+    // Free openings: anywhere on the rectangular part of the wall, in addition to the grid.
+    if let Some(list) = a.get("openings") {
+        let bad = || err("E_PARAM", "facade: 'openings' is a list of {\"x\": centre measured from the middle of the wall, \"z\": height of its lower edge, \"width\", \"height\", optional \"arch\" 0..1 and \"door\": true}");
+        for o in list.as_array().ok_or_else(bad)? {
+            let g = |k: &str| o.get(k).and_then(|v| v.as_f64());
+            let (x, z, ow, oh) = (g("x").ok_or_else(bad)?, g("z").unwrap_or(0.0), g("width").ok_or_else(bad)?, g("height").ok_or_else(bad)?);
+            if ow <= 0.0 || oh <= 0.0 || x - ow * 0.5 <= -w * 0.5 || x + ow * 0.5 >= w * 0.5 || z < 0.0 || z + oh >= hgt {
+                return Err(err("E_PARAM", format!("facade: an opening at x {x}, z {z} of {ow} x {oh} does not fit inside the wall ({w} wide, {hgt} high below any gable). For a window in the gable itself, cut it with `boolean` after building")));
+            }
+            if open.iter().any(|p| x - ow * 0.5 < p.1 && x + ow * 0.5 > p.0 && z < p.3 + rises[0].max(0.0) && z + oh > p.2) {
+                return Err(err("E_PARAM", format!("facade: the opening at x {x}, z {z} overlaps another opening; leave that grid position out with 'skip'")));
+            }
+            let rise = (g("arch").unwrap_or(0.0).clamp(0.0, 1.0) * ow * 0.5).min(oh * 0.6);
+            open.push((x - ow * 0.5, x + ow * 0.5, z, z + oh - rise, o.get("door").and_then(|v| v.as_bool()).unwrap_or(false)));
+            rises.push(rise);
+        }
+    }
     guard("facade", open.len() * 60 + 20)?;
     // Split the wall on every opening edge; cells inside an opening are left out.
     // A side wall that runs between the front and back walls stops at their inner faces, so corners do not overlap.

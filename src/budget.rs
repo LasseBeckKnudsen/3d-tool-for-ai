@@ -16,7 +16,7 @@ pub const KINDS: &[(&str, u64, u64, &str)] = &[
     ("vehicle", 3000, 9000, "car, cart, boat"),
 ];
 
-const HOW_TO_CHOOSE: &str = "Choose the number yourself from the task: what the asset is, how large it is on screen, how many copies a scene holds, whether it is a centrepiece or background, how complex its outline is, and anything the brief says about platform or style. Lower end of a range for small, repeated or distant assets; upper end for a centrepiece seen close. Then measure against it. Revise it with a reason when the render shows that more triangles clearly improve the look, or that fewer lose nothing.";
+const HOW_TO_CHOOSE: &str = "Choose the number yourself from the task: what the asset is, how large it is on screen, how many copies a scene holds, whether it is a centrepiece or background, how complex its outline is, and anything the brief says about platform or style. Lower end of a range for small, repeated or distant assets; upper end for a centrepiece seen close. The budget is a ceiling, not a target: finishing well under it with the same look is the better result. Then measure against it. Revise it with a reason when the render shows that more triangles clearly improve the look, or that fewer lose nothing.";
 
 fn ranges() -> Vec<String> {
     KINDS.iter().map(|r| format!("{}: {} to {} ({})", r.0, r.1, r.2, r.3)).collect()
@@ -69,7 +69,7 @@ pub fn status(s: &Session) -> Option<Value> {
             Some(json!({"total": total, "budget": b, "over_by": total as u64 - b,
                 "warning": format!("over the budget you set. Heaviest: {}. Rebuild those lighter (fewer segments, no bevel on small parts, lower max_triangles) or run {{\"op\":\"budget\",\"fit\":true}}. If a render shows these triangles clearly improve the look, raise the budget instead and say why.", top.join("; "))}))
         }
-        Some(b) => Some(json!({"total": total, "budget": b})),
+        Some(b) => Some(json!({"total": total, "budget": b, "note": "under budget. The budget is a ceiling, not a target: ending well below it with the same look is the better result, so do not add detail to use it up."})),
         None if total > 4000 => Some(json!({"total": total, "note": "no triangle budget is set. Decide what is fair for this asset and record it: {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"} ({\"op\":\"budget\"} lists reference ranges). Triangles that do not change the picture are a cost in a game."})),
         None => None,
     }

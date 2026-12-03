@@ -287,6 +287,7 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
     }
     let smooth = a.int_or("smooth", 0)?.min(5);
     let closed = a.bool_or("closed", false)?;
+    let orig = path.clone();
     for _ in 0..smooth {
         // Chaikin corner cutting rounds the path.
         let n = path.len();
@@ -319,10 +320,22 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
                 dist.push(dist.last().unwrap() + (w[1] - w[0]).length());
             }
             let total = dist.last().copied().unwrap_or(1.0).max(1e-12);
+            // One radius per path point sits AT that point; any other count is spread evenly by distance.
+            let knots: Vec<f64> = if ctl.len() == orig.len() && !closed {
+                let mut k = vec![0.0];
+                for w in orig.windows(2) {
+                    k.push(k.last().unwrap() + (w[1] - w[0]).length());
+                }
+                let t = k.last().copied().unwrap_or(1.0).max(1e-12);
+                k.iter().map(|x| x / t).collect()
+            } else {
+                (0..ctl.len()).map(|i| i as f64 / (ctl.len() - 1) as f64).collect()
+            };
             dist.iter().map(|d| {
-                let f = d / total * (ctl.len() - 1) as f64;
-                let i = (f.floor() as usize).min(ctl.len() - 2);
-                ctl[i] + (ctl[i + 1] - ctl[i]) * (f - i as f64)
+                let f = (d / total).clamp(0.0, 1.0);
+                let i = knots.iter().rposition(|k| *k <= f).unwrap_or(0).min(ctl.len() - 2);
+                let span = (knots[i + 1] - knots[i]).max(1e-12);
+                ctl[i] + (ctl[i + 1] - ctl[i]) * ((f - knots[i]) / span).clamp(0.0, 1.0)
             }).collect()
         }
     };
@@ -1509,7 +1522,7 @@ pub static OPS: &[OpDef] = &[
     op!("tube", "create", op_tube, creates, "Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.", [
         req("path", "[[x,y,z],...]", "Centre line points."),
         opt("radius", "number", "0.1", "Tube radius."),
-        opt("radii", "number[]", "none", "Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails."),
+        opt("radii", "number[]", "none", "Radius along the path, for tapering limbs, branches, horns and tails. Give one radius per path point and each sits exactly at its point; any other count (2 or more) is spread evenly along the path's length. End on a small radius for a pointed tip, or repeat the last radius and add a short final point for a domed one."),
         opt("segments", "integer", "10", "Divisions around the tube."),
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
@@ -1627,6 +1640,7 @@ pub static OPS: &[OpDef] = &[
         opt("thickness", "number", "9% of a floor", "Wall thickness; the reveal depth that makes the wall read as solid."),
         opt("door", "integer", "none", "Bay (from 0 at the left) that has the door on the ground floor."),
         opt("skip", "[floor,bay][]", "none", "Positions left as plain wall, e.g. [[0,0],[1,2]]."),
+        opt("openings", "object[]", "none", "Extra openings placed freely, for walls that are not a regular grid: [{\"x\": centre from the middle of the wall, \"z\": lower edge, \"width\", \"height\", \"arch\": 0..1, \"door\": true}]. They may span floors (a tall door, a shop window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings."),
         opt("window_width", "number", "45% of a bay", "Window opening width."),
         opt("window_height", "number", "45% of a floor", "Window opening height."),
         opt("sill_height", "number", "33% of a floor", "Height of the window's lower edge above its floor."),
