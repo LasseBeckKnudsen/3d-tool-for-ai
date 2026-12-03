@@ -249,13 +249,13 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
         "z" => {}
         "y" => {
             for p in &mut m.positions {
-                *p = V3::new(p.x, p.z, p.y);
+                *p = V3::new(p.x, p.z - h * 0.5, p.y);
             }
             m.flip();
         }
         "x" => {
             for p in &mut m.positions {
-                *p = V3::new(p.z, p.x, p.y);
+                *p = V3::new(p.z - h * 0.5, p.x, p.y);
             }
         }
         o => return Err(err("E_PARAM", format!("prism: axis must be x, y or z, got \"{o}\""))),
@@ -483,7 +483,7 @@ fn op_duplicate(s: &mut Session, a: &Args) -> R {
         }
     }
     let (shade, mat) = (s.scene.objects[i].1.shade, s.scene.objects[i].1.mat.clone());
-    let name = s.add(a.str("name")?, src, mesh, color, false)?;
+    let name = s.add(a.str("name")?, src, mesh, color, a.bool_or("replace", false)?)?;
     let j = s.scene.index(&name).unwrap();
     s.scene.objects[j].1.shade = shade;
     s.scene.objects[j].1.mat = mat;
@@ -1497,7 +1497,7 @@ pub static OPS: &[OpDef] = &[
     op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid runs from y=0 to y=height; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it runs from x=0 to x=height. The easiest way to make profile shapes.", [
         req("points", "[[x,y],...]", "Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected."),
         opt("height", "number", "1", "Extrusion length along the axis."),
-        opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z])."),
+        opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
     op!("lathe", "create", op_lathe, creates, "Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.", [
         req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down."),
@@ -1740,6 +1740,7 @@ pub static OPS: &[OpDef] = &[
         OBJ,
         opt("name", "string", "auto", "Name of the copy."),
         opt("translate", "vec3", "[0,0,0]", "Offset of the copy."),
+        opt("replace", "boolean", "false", "Overwrite an existing object of that name instead of failing."),
     ], r#"{"op":"duplicate","object":"leg","name":"leg_2","translate":[1,0,0]}"#),
     op!("delete", "object", op_delete, mutates, "Delete objects.", [
         opt("object", "string", "none", "One object."),
@@ -2201,5 +2202,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  These models are for games: decide a fair triangle budget for the asset and record it with {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"}, then measure against it. Extra triangles must show clearly in the render, or they are a loss.\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
+pub const START: &str = "HOW TO START\n  These models are for games: decide a fair triangle budget for the asset and record it with {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"}, then measure against it. Extra triangles must show clearly in the render, or they are a loss.\n  FIRST decide what kind of subject it is, because the start differs:\n  - A character or creature seen from the front: start with {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a base body from the picture's skeleton (editable limbs) and lists the parts with sizes. Correct its depth, then build on it.\n  - Anything else (building, vehicle, weapon, prop, toy, plant, rock) or any picture at a three-quarter angle: do NOT use blockout. Read the proportions off the picture yourself, write the main parts down with their sizes, and build them directly: side or front outlines as `prism` (axis x or y), round parts as `lathe`, the subject's generator where one fits. `segment` lists a picture's colour regions with pixel boxes if you want measurements.\n  Match the picture's STYLE: faceted low-poly stays faceted (few sides, flat shading, raw `mesh` or `hull`), a toy stays crisp and hard, a cartoon stays chunky. Soft tools (skin, fuse, strands, sculpt) are for soft subjects only.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

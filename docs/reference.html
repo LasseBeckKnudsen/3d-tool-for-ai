@@ -284,7 +284,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>points</code></td><td>[[x,y],...]</td><td><span class="req">required</span></td><td>Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Extrusion length along the axis.</td></tr>
-<tr><td><code>axis</code></td><td>x | y | z</td><td><code>z</code></td><td>Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]).</td></tr>
+<tr><td><code>axis</code></td><td>x | y | z</td><td><code>z</code></td><td>Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;prism&quot;,&quot;name&quot;:&quot;bracket&quot;,&quot;points&quot;:[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],&quot;height&quot;:0.5}</code></pre></details>
@@ -576,11 +576,12 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>gap</code></td><td>number</td><td><code>0</code></td><td>Clearance for outside_max and outside_min. Negative overlaps, which is what boolean union wants.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;align&quot;,&quot;object&quot;:&quot;lid&quot;,&quot;to&quot;:&quot;body&quot;,&quot;x&quot;:&quot;center&quot;,&quot;y&quot;:&quot;center&quot;,&quot;z&quot;:&quot;outside_max&quot;}</code></pre></details>
-<details class="op" data-op="duplicate copy an object."><summary><code class="opname">duplicate</code><span class="sig"><b>object</b>, name, translate</span><span class="sum">Copy an object.</span></summary>
+<details class="op" data-op="duplicate copy an object."><summary><code class="opname">duplicate</code><span class="sig"><b>object</b>, name, translate, replace</span><span class="sum">Copy an object.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>name</code></td><td>string</td><td><code>auto</code></td><td>Name of the copy.</td></tr>
 <tr><td><code>translate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Offset of the copy.</td></tr>
+<tr><td><code>replace</code></td><td>boolean</td><td><code>false</code></td><td>Overwrite an existing object of that name instead of failing.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;duplicate&quot;,&quot;object&quot;:&quot;leg&quot;,&quot;name&quot;:&quot;leg_2&quot;,&quot;translate&quot;:[1,0,0]}</code></pre></details>
 <details class="op" data-op="delete delete objects."><summary><code class="opname">delete</code><span class="sig">object, objects</span><span class="sum">Delete objects.</span></summary>

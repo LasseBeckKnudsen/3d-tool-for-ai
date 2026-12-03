@@ -48,10 +48,14 @@ EXIT CODES
   0 success    1 an operation failed (details in the JSON)    2 bad usage
 
 START
-  With a reference picture, begin with the blockout operation: it builds a
-  base body from the picture's skeleton (editable limbs), lists the picture's
-  parts with sizes and colours, and renders it beside the reference:
+  First decide what the subject is. A character or creature seen from the
+  front starts with blockout, which builds a base body from the picture's
+  skeleton and lists its parts with sizes:
     kiln do '{"op":"blockout","image":"ref.jpg","height":1.7}' --project m.kiln
+  Anything else (building, vehicle, weapon, prop, toy, plant, rock), or a
+  picture at a three-quarter angle: skip blockout. Read the proportions off
+  the picture, note the main parts with sizes, and build them directly.
+  Match the picture's style: low-poly stays faceted, a toy stays crisp.
   Plain boxes, spheres and cylinders are for blocking out only; the steps from
   blockout to finished asset: kiln guide detail
   There is a recipe per kind of subject. Read yours before building:
