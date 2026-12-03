@@ -1521,7 +1521,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
         None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
     };
-    let cuts = if outline.is_some() && !a.has("cuts") { 4 } else { cuts };
+    let cuts = if outline.is_some() && !a.has("cuts") { 6 } else { cuts };
     let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.
@@ -1530,11 +1530,11 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         n.z = n.z.abs() * 0.8 + 0.05;
         if outline.is_some() {
             // Keep the drawn silhouette: chisel only the faces that look toward the front and the back.
-            n = V3::new(n.x * 0.3, if n.y < 0.0 { -1.0 } else { 1.0 }, n.z * 0.3);
+            n = V3::new(n.x * 0.9, if n.y < 0.0 { -1.0 } else { 1.0 }, n.z * 0.9);
         }
         let n = n.normalize();
         let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
-        let depth = reach * if outline.is_some() { rng.range(0.6, 0.85) } else { rng.range(0.72, 0.93) };
+        let depth = reach * if outline.is_some() { rng.range(0.8, 0.93) } else { rng.range(0.72, 0.93) };
         if let Ok(t) = crate::boolean::trim(&m, n * depth, -n) {
             if t.num_faces() >= 4 {
                 m = t;

@@ -191,8 +191,9 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
 /// Long batches: keep checks, renders and anything with a hint in full, and cut each
 /// plain change down to its name and size, so the output stays small enough to read.
 fn shorten(result: &mut Value) {
+    let failed = result["ok"] == json!(false);
     let Some(list) = result.get_mut("results").and_then(|r| r.as_array_mut()) else { return };
-    if list.len() <= 12 {
+    if list.len() <= 12 && !failed {
         return;
     }
     let mut cut = 0;
@@ -208,7 +209,9 @@ fn shorten(result: &mut Value) {
             cut += 1;
         }
     }
-    if cut > 0 {
+    if cut > 0 && failed {
+        result["shortened"] = json!("the error is at the top: \"error\", \"failed_index\" and \"failed_op\". The results before it are cut to one line each");
+    } else if cut > 0 {
         result["shortened"] = json!(format!("every operation succeeded (a failure stops the batch and is reported at the top as \"error\"). {cut} results are cut to one line (with any mesh issues at its end); results with hints, checks and renders are complete. Use --full for everything"));
     }
 }

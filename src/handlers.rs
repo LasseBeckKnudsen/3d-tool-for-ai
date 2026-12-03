@@ -1664,7 +1664,7 @@ pub static OPS: &[OpDef] = &[
         opt("segments", "integer", "16", "Divisions around the axis."),
         opt("rings", "integer", "8", "Divisions of each rounded end."),
     ], r#"{"op":"capsule","radius":0.2,"height":1}"#),
-    op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid runs from y=0 to y=height; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it runs from x=0 to x=height. The easiest way to make profile shapes.", [
+    op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid is centred on y=0, half of `height` to each side; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it is centred on x=0 the same way. The easiest way to make profile shapes.", [
         req("points", "[[x,y],...]", "Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected."),
         opt("height", "number", "1", "Extrusion length along the axis."),
         opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
@@ -1845,7 +1845,7 @@ pub static OPS: &[OpDef] = &[
     op!("rock", "create", crate::procgen::op_rock, creates, "A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.", [
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
-        opt("cuts", "integer", "7, or 4 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
+        opt("cuts", "integer", "7, or 6 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("cracks", "integer", "0, or 2 with outline", "Thin V-shaped creases cut across the largest visible faces, the dark lines a drawn rock has. 1 to 3 on a boulder; about 10 triangles each. 0 turns them off."),
@@ -2373,7 +2373,7 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             }
         }
         if d.creates {
-            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism runs from 0 to `height` along its axis; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
+            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism stands from 0 to `height` along z, or is centred on its plane along x or y; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
         }
         let _ = writeln!(out, "  example: {}\n", d.example);
     }
