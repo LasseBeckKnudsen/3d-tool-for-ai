@@ -1521,7 +1521,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
         None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
     };
-    let cuts = if outline.is_some() && !a.has("cuts") { 0 } else { cuts };
+    let cuts = if outline.is_some() && !a.has("cuts") { 4 } else { cuts };
     let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.
@@ -1542,26 +1542,39 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
     }
     // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
-    let cracks = a.int_or("cracks", 0)?.clamp(0, 12) as usize;
+    let cracks = a.int_or("cracks", if outline.is_some() { 2 } else { 0 })?.clamp(0, 12) as usize;
     let big = size.max_element();
     for _ in 0..cracks {
-        let mut n = rng.unit();
-        n.z = n.z.abs() * 0.7;
-        let n = n.normalize();
-        let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
+        // A crease across one of the large faces: pick the face by area, among those a viewer sees.
+        let mut best: Option<(f64, V3, V3, f64)> = None;
+        for f in 0..m.num_faces() {
+            let fnm = m.face_normal(f);
+            if (outline.is_some() && fnm.y > -0.25) || fnm.z < -0.3 {
+                continue;
+            }
+            let vs: Vec<V3> = m.face(f).iter().map(|&v| m.positions[v as usize]).collect();
+            let c = vs.iter().copied().sum::<V3>() / vs.len() as f64;
+            let area: f64 = (1..vs.len() - 1).map(|k| (vs[k] - vs[0]).cross(vs[k + 1] - vs[0]).length() * 0.5).sum();
+            let span = vs.iter().map(|p| (*p - c).length()).fold(0.0, f64::max);
+            let score = area * rng.range(0.5, 1.0);
+            if best.map_or(true, |b| score > b.0) {
+                best = Some((score, c, fnm, span));
+            }
+        }
+        let Some((_, c, n, span)) = best else { break };
         let side = if n.z.abs() > 0.9 { V3::X } else { V3::Z };
         let (u, v) = (n.cross(side).normalize(), n.cross(n.cross(side)).normalize());
         let ang = rng.range(0.0, std::f64::consts::PI);
         let t = u * ang.cos() + v * ang.sin();
         let w = n.cross(t).normalize();
-        let (len, wid, depth) = (big * rng.range(0.45, 0.9), big * rng.range(0.05, 0.09), reach * rng.range(0.1, 0.2));
-        let p = n * reach + t * big * rng.range(-0.15, 0.15);
-        let out = n * reach * 0.25;
-        let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.3, p - n * depth - t * len * 0.3];
+        let (len, wid, depth) = (span * rng.range(0.9, 1.35), big * rng.range(0.018, 0.03), big * rng.range(0.05, 0.08));
+        let p = c + w * span * rng.range(-0.25, 0.25);
+        let out = n * big * 0.05;
+        let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.42, p - n * depth - t * len * 0.42];
         if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
-            if let Ok(c) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
-                if c.num_faces() >= 4 {
-                    m = c;
+            if let Ok(cut) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
+                if cut.num_faces() >= 4 {
+                    m = cut;
                 }
             }
         }
