@@ -383,6 +383,11 @@ pub fn prism(points: &[(f64, f64)], height: f64) -> Mesh {
 
 /// Sweep a circle of `radius` along a polyline to make a tube (pipes, handles, limbs).
 pub fn tube(path: &[V3], radii: &[f64], segments: u32, closed: bool, caps: bool) -> Mesh {
+    tube_flat(path, radii, segments, closed, caps, 1.0, None)
+}
+
+/// Tube whose cross-section is an ellipse: `flat` is thickness / width, `wide` the direction the width runs in.
+pub fn tube_flat(path: &[V3], radii: &[f64], segments: u32, closed: bool, caps: bool, flat: f64, wide: Option<V3>) -> Mesh {
     let seg = segments.max(3);
     let n = path.len();
     let mut m = Mesh::new();
@@ -407,7 +412,13 @@ pub fn tube(path: &[V3], radii: &[f64], segments: u32, closed: bool, caps: bool)
             normal = q * normal;
         }
         normal = (normal - t * normal.dot(t)).normalize_or_zero();
-        let binormal = t.cross(normal);
+        if let Some(w) = wide {
+            let w = w - t * w.dot(t);
+            if w.length() > 1e-6 {
+                normal = w.normalize();
+            }
+        }
+        let binormal = t.cross(normal) * flat;
         // Widen the ring at corners so the tube keeps its radius through bends.
         for s in 0..seg {
             let a = TAU * s as f64 / seg as f64;

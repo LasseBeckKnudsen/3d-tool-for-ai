@@ -592,3 +592,53 @@ fn fuse_previews_then_connects() {
     // The project replays to the same scene.
     run(&mut s, json!({"op": "export", "path": "body.glb"}));
 }
+
+#[test]
+fn generators_and_vertex_rules() {
+    let mut s = session("gen");
+    // Loft: boxy to round sections, closed and smooth shaded.
+    let r = run(&mut s, json!({"op": "loft", "name": "torso", "sections": [{"at": 0.8, "size": [0.16, 0.1]}, {"at": 1.2, "size": [0.2, 0.11], "square": 0.5}, {"at": 1.35, "size": [0.07, 0.06]}]}));
+    assert_eq!(r["result"]["watertight"], true, "{r}");
+    assert_eq!(fail(&mut s, json!({"op": "loft", "sections": [{"at": 0, "size": [1, 1]}, {"at": 0, "size": [1, 1]}]})), "E_PARAM");
+    // Reshape: rule-based move, delete, and helpful errors.
+    let r = run(&mut s, json!({"op": "reshape", "object": "torso", "where": "w < 0.2", "x": "x*1.3", "y": "y*1.3"}));
+    assert!(r["vertices_matched"].as_u64().unwrap() > 0 && r["largest_move"].as_f64().unwrap() > 0.0, "{r}");
+    run(&mut s, json!({"op": "sphere", "name": "cap", "radius": 0.2}));
+    let r = run(&mut s, json!({"op": "reshape", "object": "cap", "where": "y < 0 and z < 0", "delete": true}));
+    assert!(r["faces_deleted"].as_u64().unwrap() > 10, "{r}");
+    assert!(fail(&mut s, json!({"op": "reshape", "object": "cap", "where": "q > 1", "delete": true})) == "E_PARAM");
+    assert!(fail(&mut s, json!({"op": "reshape", "object": "cap", "where": "z > 99", "delete": true})) == "E_NO_OP");
+    assert!(fail(&mut s, json!({"op": "reshape", "object": "cap", "push": "sin(", "where": "1"})) == "E_PARAM");
+    // Flat tube and strands.
+    let r = run(&mut s, json!({"op": "tube", "name": "lock", "path": [[0, 0, 0], [0, 0, 1]], "radii": [0.1, 0.01], "flat": 0.3}));
+    let sz = r["result"]["size"].as_array().unwrap();
+    let (sx, sy) = (sz[0].as_f64().unwrap(), sz[1].as_f64().unwrap());
+    assert!(sx.min(sy) < sx.max(sy) * 0.5, "{r}");
+    run(&mut s, json!({"op": "sphere", "name": "head", "radius": 0.12, "at": [0, 0, 1.6]}));
+    let r = run(&mut s, json!({"op": "strands", "name": "hair", "on": "head", "where": "w > 0.5", "count": 30}));
+    assert_eq!(r["strands"], 30, "{r}");
+    assert!(fail(&mut s, json!({"op": "strands", "on": "head", "where": "z > 50"})) == "E_EMPTY_SELECTION");
+    // Skin: carve limbs cut, colours show without asking, triangles stay within the budget.
+    let r = run(&mut s, json!({"op": "skin", "name": "bowl", "resolution": 60, "limbs": [{"path": [[0, 0, 3]], "radii": 0.3, "color": "#884422"}, {"path": [[0, 0, 3.15]], "radii": 0.26, "carve": true}]}));
+    assert!(r["result"]["size"][2].as_f64().unwrap() < 0.5, "the hollow should remove the top: {r}");
+    assert!(r["result"]["triangles"].as_u64().unwrap() <= 4000, "{r}");
+    // Tree, facade, roof.
+    let r = run(&mut s, json!({"op": "tree", "name": "oak", "height": 4, "twigs": 80, "leaves": 60, "at": [10, 0, 0]}));
+    assert!(r["branches"].as_u64().unwrap() > 10 && r["leaves_object"] == "oak_leaves", "{r}");
+    let h = r["result"]["size"][2].as_f64().unwrap();
+    assert!(h > 3.0 && h < 5.0, "{r}");
+    let r = run(&mut s, json!({"op": "facade", "name": "front", "width": 4, "height": 5.2, "floors": 2, "bays": 3, "door": 1, "shutters": true, "gable": 40, "at": [20, 0, 0]}));
+    assert_eq!(r["openings"], 6, "{r}");
+    assert_eq!(r["result"]["watertight"], true, "{r}");
+    for p in ["front_trim", "front_glass", "front_door", "front_shutters"] {
+        assert!(s.scene.index(p).is_some(), "{p} missing");
+    }
+    assert!(fail(&mut s, json!({"op": "facade", "width": 1, "bays": 4, "window_width": 0.5})) == "E_PARAM");
+    for kind in ["gable", "hip", "pyramid", "shed", "gambrel", "mansard"] {
+        let r = run(&mut s, json!({"op": "roof", "name": format!("roof_{kind}"), "type": kind, "width": 4, "depth": 3, "tiles": 6, "at": [30, 0, 0]}));
+        assert_eq!(r["result"]["watertight"], true, "{kind}: {r}");
+        let i = run(&mut s, json!({"op": "inspect", "object": format!("roof_{kind}_tiles")}));
+        assert_eq!(i["topology"]["watertight"], true, "{kind} tiles: {i}");
+    }
+    assert!(fail(&mut s, json!({"op": "roof", "type": "dome"})) == "E_PARAM");
+}

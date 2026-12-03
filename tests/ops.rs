@@ -330,7 +330,7 @@ fn every_documented_example_runs() {
         for p in d.params.iter().filter(|p| p.req) {
             assert!(ex.get(p.name).is_some(), "{}: example is missing required parameter {}", d.name, p.name);
         }
-        if d.creates && !["hull", "trace", "carve"].contains(&d.name) {
+        if d.creates && !["hull", "trace", "carve", "strands"].contains(&d.name) {
             let mut s = session();
             run(&mut s, ex);
         }

@@ -1,0 +1,783 @@
+//! Generators built on published procedural-modelling methods, so an agent gets a whole tree,
+//! roof or facade from a few numbers and then refines it with the ordinary operations.
+//!
+//! - `tree`: space colonisation (Runions, Lane, Prusinkiewicz 2007) for the branch skeleton,
+//!   the pipe model / da Vinci rule for branch radii, golden-angle leaf placement.
+//! - `roof`: the standard roof forms over a rectangle (the straight-skeleton solution for that case).
+//! - `facade`: a split grammar in the spirit of CGA shape (Mueller et al. 2006): wall into floors,
+//!   floors into bays, bays into wall, opening, frame, sill, glass.
+//!
+//! Ideas only; no code from any other project.
+
+use crate::handlers::{done, err, guard, rot_matrix};
+use crate::mesh::{Mesh, V3};
+use crate::primitives as prim;
+use crate::session::{Args, KilnError, Session, R};
+use serde_json::{json, Value};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.next()
+    }
+    fn unit(&mut self) -> V3 {
+        loop {
+            let v = V3::new(self.range(-1.0, 1.0), self.range(-1.0, 1.0), self.range(-1.0, 1.0));
+            let l = v.length();
+            if l > 1e-3 && l <= 1.0 {
+                return v / l;
+            }
+        }
+    }
+}
+
+/// Apply the shared `rotate` and `at` parameters to a part, so every part of a generated set moves together.
+fn place(a: &Args, m: &mut Mesh) -> Result<(), KilnError> {
+    if let Some(r) = a.vec3("rotate")? {
+        m.transform(&rot_matrix(r));
+    }
+    if let Some(t) = a.vec3("at")? {
+        for p in &mut m.positions {
+            *p += t;
+        }
+    }
+    Ok(())
+}
+
+fn add_part(s: &mut Session, a: &Args, name: &str, mut m: Mesh, color: [f32; 3], shade: Option<f64>) -> Result<String, KilnError> {
+    place(a, &mut m)?;
+    let n = s.add(Some(name), "part", m, Some(color), a.bool_or("replace", false)?)?;
+    if let Some(i) = s.scene.index(&n) {
+        s.scene.objects[i].1.shade = shade;
+    }
+    Ok(n)
+}
+
+fn no_anchor(a: &Args) -> Result<(), KilnError> {
+    if a.has("anchor") {
+        return Err(err("E_PARAM", format!("{}: 'anchor' is not used here; the base sits at z = 0 and 'at' moves it", a.op)));
+    }
+    Ok(())
+}
+
+fn box_mesh(lo: V3, hi: V3) -> Mesh {
+    let (a, b) = (lo.min(hi), lo.max(hi));
+    let p = vec![
+        V3::new(a.x, a.y, a.z), V3::new(b.x, a.y, a.z), V3::new(b.x, b.y, a.z), V3::new(a.x, b.y, a.z),
+        V3::new(a.x, a.y, b.z), V3::new(b.x, a.y, b.z), V3::new(b.x, b.y, b.z), V3::new(a.x, b.y, b.z),
+    ];
+    Mesh::from_faces(p, &[[0u32, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+}
+
+// ------------------------------------------------------------------ tree
+
+struct Node {
+    p: V3,
+    parent: usize,
+    r: f64,
+    kids: Vec<usize>,
+}
+
+pub fn op_tree(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let name = a.str("name")?.unwrap_or("tree").to_string();
+    let h = a.pos("height", 4.0)?;
+    let mut rng = Rng((a.int_or("seed", 1)? as u64).wrapping_mul(0x9E3779B97F4A7C15) + 0xABCDEF);
+    // Crown volumes: ellipsoids the branches grow into.
+    let mut crowns: Vec<(V3, V3)> = vec![];
+    if let Some(v) = a.get("crown") {
+        let bad = || err("E_PARAM", "tree: 'crown' is a list of ellipsoids like [{\"center\":[0,0,3],\"size\":[1.5,1.5,1.2]}], size being the three radii");
+        for e in v.as_array().ok_or_else(bad)? {
+            let g = |k: &str| -> Option<V3> {
+                let l = e.get(k)?.as_array()?;
+                Some(V3::new(l.first()?.as_f64()?, l.get(1)?.as_f64()?, l.get(2)?.as_f64()?))
+            };
+            let (c, sz) = (g("center").ok_or_else(bad)?, g("size").ok_or_else(bad)?);
+            if sz.min_element() <= 0.0 {
+                return Err(bad());
+            }
+            crowns.push((c, sz));
+        }
+        if crowns.is_empty() {
+            return Err(bad());
+        }
+    }
+    if let Some(v) = a.get("crown_from") {
+        let names: Vec<String> = match v {
+            Value::String(n) => vec![n.clone()],
+            Value::Array(l) => l.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            _ => vec![],
+        };
+        for pat in names {
+            let mut hit = false;
+            for (n, o) in &s.scene.objects {
+                let m = match pat.strip_suffix('*') {
+                    Some(pre) => n.starts_with(pre),
+                    None => *n == pat,
+                };
+                if m {
+                    if let Some((lo, hi)) = o.mesh.bbox() {
+                        crowns.push(((lo + hi) * 0.5, ((hi - lo) * 0.5).max(V3::splat(1e-6))));
+                        hit = true;
+                    }
+                }
+            }
+            if !hit {
+                return Err(err("E_NOT_FOUND", format!("tree: 'crown_from' matches no object: '{pat}'")));
+            }
+        }
+    }
+    let custom = !crowns.is_empty();
+    if !custom {
+        let spread = a.pos("spread", h * 0.75)?;
+        crowns.push((V3::new(0.0, 0.0, h * 0.68), V3::new(spread * 0.5, spread * 0.5, h * 0.32)));
+    } else if a.has("spread") {
+        return Err(err("E_PARAM", "tree: give either 'spread' or crown volumes ('crown' / 'crown_from'), not both"));
+    }
+    let top = crowns.iter().map(|c| c.0.z + c.1.z).fold(f64::MIN, f64::max);
+    let bottom = crowns.iter().map(|c| c.0.z - c.1.z * 0.7).fold(f64::MAX, f64::min);
+    let h = if custom { top.max(1e-3) } else { h };
+    let trunk_h = a.pos("trunk_height", bottom.max(h * 0.12))?;
+    let step = h / a.int_or("resolution", 34)?.clamp(10, 90) as f64;
+    let twigs = a.int_or("twigs", 260)?.clamp(10, 3000) as usize;
+    let trunk_r = a.pos("trunk_radius", h * 0.045)?;
+    let gnarl = a.num_or("gnarl", 0.25)?.clamp(0.0, 1.5);
+    let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
+    let seg = a.int_or("segments", 10)?.clamp(4, 24);
+    let leaves = a.int_or("leaves", 320)?.min(6000) as usize;
+    let leaf_size = a.pos("leaf_size", h * 0.07)?;
+    let root_count = a.int_or("roots", 5)?.min(12);
+    guard("tree", twigs * 40 + leaves * 10)?;
+
+    // Attraction points fill the crown volumes, more in bigger ones.
+    let vols: Vec<f64> = crowns.iter().map(|c| c.1.x * c.1.y * c.1.z).collect();
+    let vt: f64 = vols.iter().sum();
+    let mut pts: Vec<V3> = Vec::with_capacity(twigs);
+    while pts.len() < twigs {
+        let mut pick = rng.range(0.0, vt);
+        let mut ci = 0;
+        for (i, v) in vols.iter().enumerate() {
+            ci = i;
+            if pick < *v {
+                break;
+            }
+            pick -= v;
+        }
+        // Bias toward the shell: leaves live near the outside of a crown.
+        let u = rng.unit() * rng.next().powf(0.35);
+        pts.push(crowns[ci].0 + u * crowns[ci].1);
+    }
+    // Trunk: from the ground toward the middle of the crown, wandering a little.
+    let centre = crowns.iter().zip(&vols).fold(V3::ZERO, |acc, (c, v)| acc + c.0 * *v) / vt;
+    let target = V3::new(centre.x * 0.6, centre.y * 0.6, trunk_h);
+    let mut nodes: Vec<Node> = vec![Node { p: V3::ZERO, parent: usize::MAX, r: 0.0, kids: vec![] }];
+    let tn = ((trunk_h / step).ceil() as usize).max(2);
+    let (wx, wy) = (rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
+    for i in 1..=tn {
+        let t = i as f64 / tn as f64;
+        let wob = (t * std::f64::consts::PI).sin() * gnarl * trunk_r * 1.5;
+        let p = V3::new(target.x * t * t + wx * wob * (t * 5.0).sin(), target.y * t * t + wy * wob * (t * 4.0).cos(), trunk_h * t);
+        let parent = nodes.len() - 1;
+        nodes.push(Node { p, parent, r: 0.0, kids: vec![] });
+        nodes[parent].kids.push(parent + 1);
+    }
+    // Space colonisation: each point pulls its nearest node; pulled nodes grow one step; reached points die.
+    let kill = step * 2.0;
+    let reach = a.pos("reach", h)?;
+    for _ in 0..400 {
+        if pts.is_empty() || nodes.len() > 9000 {
+            break;
+        }
+        let mut pull: Vec<(V3, u32)> = vec![(V3::ZERO, 0); nodes.len()];
+        for p in &pts {
+            let mut best = (f64::MAX, 0usize);
+            for (i, n) in nodes.iter().enumerate() {
+                let d = (n.p - *p).length_squared();
+                if d < best.0 {
+                    best = (d, i);
+                }
+            }
+            if best.0 <= reach * reach {
+                pull[best.1].0 += (*p - nodes[best.1].p).normalize_or_zero();
+                pull[best.1].1 += 1;
+            }
+        }
+        let mut grew = false;
+        let count = nodes.len();
+        for i in 0..count {
+            if pull[i].1 == 0 {
+                continue;
+            }
+            let dir = (pull[i].0.normalize_or_zero() + V3::Z * lift + rng.unit() * gnarl * 0.35).normalize_or_zero();
+            if dir == V3::ZERO {
+                continue;
+            }
+            let np = nodes[i].p + dir * step;
+            // Two points pulling the same node the same way must not stack branches on each other.
+            if nodes[i].kids.iter().any(|k| (nodes[*k].p - np).length() < step * 0.35) || np.z < step * 0.5 {
+                continue;
+            }
+            let k = nodes.len();
+            nodes.push(Node { p: np, parent: i, r: 0.0, kids: vec![] });
+            nodes[i].kids.push(k);
+            grew = true;
+        }
+        let before = pts.len();
+        let fresh = &nodes[count..];
+        pts.retain(|p| !fresh.iter().any(|n| (n.p - *p).length_squared() < kill * kill));
+        if !grew || (pts.len() == before && fresh.is_empty()) {
+            break;
+        }
+    }
+    if nodes.len() < tn + 3 {
+        return Err(err("E_NO_OP", "tree: the branches could not reach the crown volumes").hint("put the crown above and near the trunk top, or raise 'reach'"));
+    }
+    // Pipe model: a branch's cross-section is the sum of its children's (exponent about 2.4).
+    let ex = a.num_or("taper", 2.4)?.clamp(1.6, 3.5);
+    for i in (0..nodes.len()).rev() {
+        if nodes[i].kids.is_empty() {
+            nodes[i].r = 1.0;
+        } else {
+            let sum: f64 = nodes[i].kids.iter().map(|k| nodes[*k].r.powf(ex)).sum();
+            nodes[i].r = sum.powf(1.0 / ex);
+        }
+    }
+    let scale = trunk_r / nodes[0].r;
+    let twig_r = (scale).max(h * 0.0022);
+    for n in &mut nodes {
+        n.r = (n.r * scale).max(twig_r);
+    }
+    // Flare at the base.
+    let fz = h * 0.1;
+    for n in &mut nodes {
+        if n.p.z < fz && n.parent == usize::MAX || (n.p.z < fz && n.p.length() < fz * 1.5 && n.r > trunk_r * 0.6) {
+            n.r *= 1.0 + 0.55 * (1.0 - n.p.z / fz).powi(2);
+        }
+    }
+    // Chains: follow the thickest child; every other child starts its own tube inside the parent.
+    let mut wood = Mesh::new();
+    let mut starts: Vec<(usize, usize)> = vec![(usize::MAX, 0)];
+    let mut tubes = 0;
+    while let Some((from, first)) = starts.pop() {
+        let mut path = vec![];
+        let mut radii = vec![];
+        if from != usize::MAX {
+            path.push(nodes[from].p);
+            radii.push(nodes[first].r);
+        }
+        let mut cur = first;
+        loop {
+            path.push(nodes[cur].p);
+            radii.push(nodes[cur].r);
+            let kids = &nodes[cur].kids;
+            if kids.is_empty() {
+                break;
+            }
+            let main = *kids.iter().max_by(|x, y| nodes[**x].r.total_cmp(&nodes[**y].r)).unwrap();
+            for k in kids {
+                if *k != main {
+                    starts.push((cur, *k));
+                }
+            }
+            cur = main;
+        }
+        // Relax kinks: a tube that turns sharply within its own radius folds through itself.
+        for _ in 0..2 {
+            let old = path.clone();
+            for i in 1..old.len().saturating_sub(1) {
+                path[i] = old[i] * 0.5 + (old[i - 1] + old[i + 1]) * 0.25;
+            }
+        }
+        // Twigs end in a point.
+        if let Some(l) = radii.last_mut() {
+            *l *= 0.35;
+        }
+        // Drop points on nearly straight runs to save triangles.
+        let mut keep = vec![true; path.len()];
+        let mut last = 0;
+        for i in 1..path.len().saturating_sub(1) {
+            let (d0, d1) = ((path[i] - path[last]).normalize_or_zero(), (path[i + 1] - path[i]).normalize_or_zero());
+            if d0.dot(d1) > 0.985 && (path[i] - path[last]).length() < step * 3.5 {
+                keep[i] = false;
+            } else {
+                last = i;
+            }
+        }
+        let path: Vec<V3> = path.into_iter().zip(&keep).filter(|x| *x.1).map(|x| x.0).collect();
+        let radii: Vec<f64> = radii.into_iter().zip(&keep).filter(|x| *x.1).map(|x| x.0).collect();
+        if path.len() < 2 {
+            continue;
+        }
+        let rmax = radii.iter().cloned().fold(0.0, f64::max);
+        let sg = if rmax > trunk_r * 0.45 { seg } else if rmax > trunk_r * 0.15 { (seg * 2 / 3).max(5) } else if rmax > twig_r * 1.6 { 5 } else { 4 };
+        wood.append(&prim::tube(&path, &radii, sg, false, true));
+        tubes += 1;
+    }
+    for i in 0..root_count {
+        let ang = (i as f64 + rng.range(-0.3, 0.3)) / root_count as f64 * std::f64::consts::TAU;
+        let d = V3::new(ang.cos(), ang.sin(), 0.0);
+        let len = trunk_r * rng.range(2.6, 4.2);
+        let path = [V3::new(0.0, 0.0, fz * 0.9), d * trunk_r * 0.9 + V3::Z * fz * 0.45, d * len * 0.6 + V3::Z * fz * 0.12, d * len - V3::Z * fz * 0.05];
+        wood.append(&prim::tube(&path, &[trunk_r * 0.55, trunk_r * 0.5, trunk_r * 0.3, trunk_r * 0.08], (seg * 2 / 3).max(5), false, true));
+    }
+    // Leaves on the thin ends, turned by the golden angle from one to the next.
+    let mut leaf_mesh = Mesh::new();
+    let ends: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].parent != usize::MAX && nodes[*i].r <= twig_r * 1.9).collect();
+    if leaves > 0 && !ends.is_empty() {
+        let droop = a.num_or("leaf_droop", 0.3)?.clamp(-1.0, 2.0);
+        for k in 0..leaves {
+            let n = &nodes[ends[(rng.next() * ends.len() as f64) as usize % ends.len()]];
+            let axis = (n.p - nodes[n.parent].p).normalize_or_zero();
+            let hx = if axis.z.abs() < 0.9 { axis.cross(V3::Z).normalize() } else { V3::X };
+            let hy = axis.cross(hx);
+            let ang = k as f64 * 2.399963;
+            let out = hx * ang.cos() + hy * ang.sin();
+            let dir = (out * 0.85 + axis * 0.45 - V3::Z * droop * 0.5).normalize_or_zero();
+            let len = leaf_size * rng.range(0.7, 1.15);
+            let base = n.p - axis * step * rng.next();
+            let path = [base, base + dir * len * 0.5 + V3::Z * len * 0.06, base + dir * len - V3::Z * len * droop * 0.15];
+            let wide = dir.cross(V3::Z);
+            let wide = if wide.length() > 0.1 { wide.normalize() } else { hx };
+            leaf_mesh.append(&prim::tube_flat(&path, &[len * 0.07, len * 0.2, len * 0.02], 4, false, true, 0.14, Some(wide)));
+        }
+    }
+    let wood_color = a.color("color")?.unwrap_or([0.36, 0.25, 0.16]);
+    let leaf_color = a.color("leaf_color")?.unwrap_or([0.3, 0.5, 0.2]);
+    let made = add_part(s, a, &name, wood, wood_color, Some(50.0))?;
+    let mut extra = json!({
+        "branches": tubes,
+        "twig_ends": ends.len(),
+        "method": "space colonisation skeleton, pipe-model radii, golden-angle leaves",
+        "crown": crowns.iter().map(|c| json!({"center": [r3(c.0.x), r3(c.0.y), r3(c.0.z)], "size": [r3(c.1.x), r3(c.1.y), r3(c.1.z)]})).collect::<Vec<_>>(),
+    });
+    if !leaf_mesh.positions.is_empty() {
+        let ln = add_part(s, a, &format!("{name}_leaves"), leaf_mesh, leaf_color, Some(60.0))?;
+        extra["leaves_object"] = json!(ln);
+        extra["leaves"] = json!(leaves);
+    }
+    extra["next"] = json!("render it beside the reference. Shape the crown with 'crown' ellipsoids (several for a lobed or leaning crown), 'lift' (negative weeps), 'gnarl', 'twigs' (density). Then add bark with `reshape` push noise or `displace` at a small strength, darker crown masses inside the leaves if it looks thin, and a second leaf tone with `scatter`. For a bare or winter tree pass \"leaves\": 0");
+    done(s, a, &made, extra)
+}
+
+fn r3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+// ------------------------------------------------------------------ roof
+
+/// Clip a convex polygon to the band lo <= p.dot(dir) - base <= hi.
+fn clip_band(poly: &[V3], dir: V3, lo: f64, hi: f64) -> Vec<V3> {
+    let mut cur = poly.to_vec();
+    for (sign, lim) in [(1.0, lo), (-1.0, -hi)] {
+        let mut out = vec![];
+        for i in 0..cur.len() {
+            let (p, q) = (cur[i], cur[(i + 1) % cur.len()]);
+            let (dp, dq) = (sign * p.dot(dir) - lim, sign * q.dot(dir) - lim);
+            if dp >= -1e-12 {
+                out.push(p);
+            }
+            if (dp > 1e-12 && dq < -1e-12) || (dp < -1e-12 && dq > 1e-12) {
+                out.push(p + (q - p) * (dp / (dp - dq)));
+            }
+        }
+        cur = out;
+        if cur.len() < 3 {
+            return vec![];
+        }
+    }
+    cur
+}
+
+pub fn op_roof(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let name = a.str("name")?.unwrap_or("roof").to_string();
+    let (w, d) = (a.pos("width", 4.0)?, a.pos("depth", 3.0)?);
+    let kind = a.str("type")?.unwrap_or("gable");
+    let pitch = a.num_or("pitch", 40.0)?;
+    if !(3.0..=80.0).contains(&pitch) {
+        return Err(err("E_PARAM", "roof: 'pitch' is the slope in degrees, from 3 to 80"));
+    }
+    let tan = pitch.to_radians().tan();
+    let over = a.num_or("overhang", w.min(d) * 0.06)?.max(0.0);
+    let thick = a.pos("thickness", w.min(d) * 0.03)?;
+    // The ridge runs along x unless told otherwise; swap at the end for y.
+    let ridge_y = match a.str("ridge")? {
+        None => d > w,
+        Some("x") => false,
+        Some("y") => true,
+        Some(o) => return Err(err("E_PARAM", format!("roof: 'ridge' is \"x\" or \"y\", got \"{o}\""))),
+    };
+    let (w, d) = if ridge_y { (d, w) } else { (w, d) };
+    let (hw, hd) = (w * 0.5 + over, d * 0.5 + over);
+    // The slope passes through the wall line at z = 0, so the eave hangs a little below.
+    let ze = -over * tan;
+    let v = V3::new;
+    let mut planes: Vec<Vec<V3>> = vec![];
+    let ridge_z;
+    match kind {
+        "gable" => {
+            ridge_z = ze + hd * tan;
+            planes.push(vec![v(-hw, -hd, ze), v(hw, -hd, ze), v(hw, 0.0, ridge_z), v(-hw, 0.0, ridge_z)]);
+            planes.push(vec![v(hw, hd, ze), v(-hw, hd, ze), v(-hw, 0.0, ridge_z), v(hw, 0.0, ridge_z)]);
+        }
+        "shed" => {
+            ridge_z = ze + 2.0 * hd * tan;
+            planes.push(vec![v(-hw, -hd, ze), v(hw, -hd, ze), v(hw, hd, ridge_z), v(-hw, hd, ridge_z)]);
+        }
+        "hip" | "pyramid" => {
+            let run = hd.min(hw);
+            ridge_z = ze + run * tan;
+            let (rx, ry) = if kind == "pyramid" { (0.0, 0.0) } else { ((hw - run).max(0.0), (hd - run).max(0.0)) };
+            let (a0, a1, a2, a3) = (v(-hw, -hd, ze), v(hw, -hd, ze), v(hw, hd, ze), v(-hw, hd, ze));
+            let (r0, r1, r2, r3) = (v(-rx, -ry, ridge_z), v(rx, -ry, ridge_z), v(rx, ry, ridge_z), v(-rx, ry, ridge_z));
+            let dedup = |p: Vec<V3>| -> Vec<V3> {
+                let mut o: Vec<V3> = vec![];
+                for q in p {
+                    if o.iter().all(|e| (*e - q).length() > 1e-9) {
+                        o.push(q);
+                    }
+                }
+                o
+            };
+            planes.push(dedup(vec![a0, a1, r1, r0]));
+            planes.push(dedup(vec![a1, a2, r2, r1]));
+            planes.push(dedup(vec![a2, a3, r3, r2]));
+            planes.push(dedup(vec![a3, a0, r0, r3]));
+            if rx > 1e-9 && ry > 1e-9 {
+                planes.push(vec![r0, r1, r2, r3]);
+            }
+        }
+        "gambrel" | "mansard" => {
+            // Steep lower slope to a break line, shallow upper slope above it.
+            let steep = a.num_or("lower_pitch", 68.0)?.clamp(pitch + 1.0, 88.0).to_radians().tan();
+            let brk = a.num_or("break", 0.3)?.clamp(0.05, 0.9);
+            let run = hd.min(if kind == "mansard" { hw } else { f64::MAX });
+            let inset = run * brk;
+            let zb = ze + inset * steep;
+            ridge_z = zb + (run - inset) * tan;
+            if kind == "gambrel" {
+                for sgn in [-1.0, 1.0] {
+                    let y0 = sgn * hd;
+                    let y1 = sgn * (hd - inset);
+                    let (lo, up) = (vec![v(-hw, y0, ze), v(hw, y0, ze), v(hw, y1, zb), v(-hw, y1, zb)], vec![v(-hw, y1, zb), v(hw, y1, zb), v(hw, 0.0, ridge_z), v(-hw, 0.0, ridge_z)]);
+                    for mut p in [lo, up] {
+                        if sgn > 0.0 {
+                            p.reverse();
+                        }
+                        planes.push(p);
+                    }
+                }
+            } else {
+                let (bx, by) = (hw - inset, hd - inset);
+                let (rx, ry) = ((bx - (run - inset)).max(0.0), (by - (run - inset)).max(0.0));
+                let ring = |x: f64, y: f64, z: f64| [v(-x, -y, z), v(x, -y, z), v(x, y, z), v(-x, y, z)];
+                let (e, b, r) = (ring(hw, hd, ze), ring(bx, by, zb), ring(rx, ry, ridge_z));
+                for i in 0..4 {
+                    let j = (i + 1) % 4;
+                    planes.push(vec![e[i], e[j], b[j], b[i]]);
+                    let mut up: Vec<V3> = vec![];
+                    for q in [b[i], b[j], r[j], r[i]] {
+                        if up.iter().all(|x| (*x - q).length() > 1e-9) {
+                            up.push(q);
+                        }
+                    }
+                    planes.push(up);
+                }
+                if rx > 1e-9 && ry > 1e-9 {
+                    planes.push(r.to_vec());
+                }
+            }
+        }
+        o => return Err(err("E_PARAM", format!("roof: unknown type \"{o}\"")).hint("gable (two slopes, the usual house), hip (four slopes), pyramid (four slopes to a point: towers), shed (one slope: lean-tos), gambrel (barn: steep then shallow), mansard (steep on all four sides)")),
+    }
+    let turn = |p: V3| if ridge_y { V3::new(-p.y, p.x, p.z) } else { p };
+    let mut m = Mesh::new();
+    for p in &planes {
+        let base = m.positions.len() as u32;
+        for q in p {
+            m.add_vert(turn(*q));
+        }
+        m.push_face(&(0..p.len() as u32).map(|i| base + i).collect::<Vec<_>>());
+    }
+    crate::ops::weld(&mut m, 1e-7);
+    crate::ops::solidify(&mut m, thick, -1.0);
+    // Courses of tiles or shingles: stepped strips up every slope.
+    let rows = a.int_or("tiles", 0)?.min(200);
+    let mut tiles = Mesh::new();
+    if rows > 0 {
+        let tt = a.pos("tile_thickness", thick * 0.5)?;
+        for p in &planes {
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            if n.z > 0.999 {
+                continue;
+            }
+            // Up-slope direction: steepest ascent inside the plane.
+            let up = (V3::Z - n * n.z).normalize_or_zero();
+            let (lo, hi) = p.iter().fold((f64::MAX, f64::MIN), |acc, q| (acc.0.min(q.dot(up)), acc.1.max(q.dot(up))));
+            let per = ((hi - lo) / (thick.max(1e-9) * 0.0 + (hi - lo) / rows as f64)).round().max(1.0) as u32;
+            let dt = (hi - lo) / per as f64;
+            for k in 0..per {
+                // Each course overlaps the one below.
+                let (t0, t1) = (lo + k as f64 * dt - if k > 0 { dt * 0.12 } else { 0.0 }, lo + (k + 1) as f64 * dt);
+                let strip = clip_band(p, up, t0, t1);
+                if strip.len() < 3 {
+                    continue;
+                }
+                let base = tiles.positions.len() as u32;
+                let cnt = strip.len() as u32;
+                for q in &strip {
+                    tiles.add_vert(turn(*q + n * tt * 0.05));
+                }
+                for q in &strip {
+                    // A wedge: thick at the lower edge, thin where the next course covers it.
+                    let f = ((q.dot(up) - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                    tiles.add_vert(turn(*q + n * tt * (1.0 - 0.75 * f)));
+                }
+                tiles.push_face(&(0..cnt).rev().map(|i| base + i).collect::<Vec<_>>());
+                tiles.push_face(&(0..cnt).map(|i| base + cnt + i).collect::<Vec<_>>());
+                for i in 0..cnt {
+                    let j = (i + 1) % cnt;
+                    tiles.push_face(&[base + i, base + j, base + cnt + j, base + cnt + i]);
+                }
+            }
+        }
+        if ridge_y {
+            crate::ops::recalc_normals(&mut tiles);
+        }
+    }
+    if ridge_y {
+        crate::ops::recalc_normals(&mut m);
+    }
+    let color = a.color("color")?.unwrap_or([0.45, 0.22, 0.16]);
+    let made = add_part(s, a, &name, m, color, None)?;
+    let mut extra = json!({
+        "type": kind,
+        "ridge_height": r3(ridge_z),
+        "eave_z": r3(ze),
+        "ridge_along": if ridge_y { "y" } else { "x" },
+        "note": "z = 0 of the roof is the top of the walls at the wall line; move it with 'at': [x, y, wall_height]. A gable roof leaves the two end triangles open: close them with the gable walls (a five-point `prism`, or `facade` with 'gable')",
+    });
+    if !tiles.positions.is_empty() {
+        let tc = a.color("tile_color")?.unwrap_or([color[0] * 0.85, color[1] * 0.85, color[2] * 0.85]);
+        let tn = add_part(s, a, &format!("{name}_tiles"), tiles, tc, None)?;
+        extra["tiles_object"] = json!(tn);
+    }
+    extra["next"] = json!("add a ridge cap (`tube` or thin box along the ridge), bargeboards on the gable edges, a chimney, and a slight sag with `reshape` for an old roof. Individual tiles: `array` one tile along a course");
+    done(s, a, &made, extra)
+}
+
+// ------------------------------------------------------------------ facade
+
+pub fn op_facade(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let name = a.str("name")?.unwrap_or("wall").to_string();
+    let (w, hgt) = (a.pos("width", 4.0)?, a.pos("height", 2.6)?);
+    let floors = a.int_or("floors", 1)?.clamp(1, 60) as usize;
+    let bays = a.int_or("bays", 3)?.clamp(1, 80) as usize;
+    let fh = hgt / floors as f64;
+    let bw = w / bays as f64;
+    let t = a.pos("thickness", fh * 0.09)?;
+    let ww = a.pos("window_width", bw * 0.45)?;
+    let wh = a.pos("window_height", fh * 0.45)?;
+    let sill = a.pos("sill_height", fh * 0.33)?;
+    let dw = a.pos("door_width", (bw * 0.6).min(fh * 0.4))?;
+    let dh = a.pos("door_height", fh * 0.8)?;
+    if ww >= bw || dw >= bw || sill + wh >= fh || dh >= fh {
+        return Err(err("E_PARAM", format!("facade: openings do not fit: each bay is {:.3} wide and each floor {:.3} high; windows are {:.3} x {:.3} with the sill at {:.3}, the door {:.3} x {:.3}", bw, fh, ww, wh, sill, dw, dh)));
+    }
+    let door: Option<usize> = match a.get("door") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().filter(|d| (*d as usize) < bays).ok_or_else(|| err("E_PARAM", format!("facade: 'door' is the bay number of the door on the ground floor, 0 to {}", bays - 1)))? as usize),
+    };
+    let mut skip: Vec<(usize, usize)> = vec![];
+    if let Some(v) = a.get("skip") {
+        let bad = || err("E_PARAM", "facade: 'skip' is a list of [floor, bay] pairs that get no opening, counted from 0 at the ground and the left");
+        for e in v.as_array().ok_or_else(bad)? {
+            let l = e.as_array().filter(|l| l.len() == 2).ok_or_else(bad)?;
+            skip.push((l[0].as_u64().ok_or_else(bad)? as usize, l[1].as_u64().ok_or_else(bad)? as usize));
+        }
+    }
+    let panes: (u32, u32) = match a.get("panes") {
+        None => (2, 2),
+        Some(v) => v.as_array().filter(|l| l.len() == 2).and_then(|l| Some((l[0].as_u64()? as u32, l[1].as_u64()? as u32))).filter(|p| p.0 >= 1 && p.1 >= 1 && p.0 <= 12 && p.1 <= 12).ok_or_else(|| err("E_PARAM", "facade: 'panes' is [columns, rows] of glass per window, e.g. [2, 3]"))?,
+    };
+    let shutters = a.bool_or("shutters", false)?;
+    let gable = a.num_or("gable", 0.0)?;
+    if gable != 0.0 && !(3.0..=80.0).contains(&gable) {
+        return Err(err("E_PARAM", "facade: 'gable' is the roof pitch in degrees (3 to 80) for a triangular top on this wall"));
+    }
+    // Openings as rectangles (x0, x1, z0, z1, is_door).
+    let mut open: Vec<(f64, f64, f64, f64, bool)> = vec![];
+    for f in 0..floors {
+        for b in 0..bays {
+            if skip.contains(&(f, b)) {
+                continue;
+            }
+            let cx = -w * 0.5 + (b as f64 + 0.5) * bw;
+            let z = f as f64 * fh;
+            if f == 0 && door == Some(b) {
+                open.push((cx - dw * 0.5, cx + dw * 0.5, 0.0, dh, true));
+            } else {
+                open.push((cx - ww * 0.5, cx + ww * 0.5, z + sill, z + sill + wh, false));
+            }
+        }
+    }
+    guard("facade", open.len() * 60 + 20)?;
+    // Split the wall on every opening edge; cells inside an opening are left out.
+    // A side wall that runs between the front and back walls stops at their inner faces, so corners do not overlap.
+    let between = a.num_or("between", 0.0)?.max(0.0);
+    if open.iter().any(|o| o.0 < -w * 0.5 + between + 1e-6 || o.1 > w * 0.5 - between - 1e-6) {
+        return Err(err("E_PARAM", "facade: 'between' is larger than the wall margin beside the outer openings; use narrower windows or fewer bays"));
+    }
+    let mut xs = vec![-w * 0.5 + between, w * 0.5 - between];
+    let mut zs = vec![0.0, hgt];
+    for o in &open {
+        xs.extend([o.0, o.1]);
+        zs.extend([o.2, o.3]);
+    }
+    for l in [&mut xs, &mut zs] {
+        l.sort_by(|p, q| p.total_cmp(q));
+        l.dedup_by(|p, q| (*p - *q).abs() < 1e-9);
+    }
+    let (nx, nz) = (xs.len() - 1, zs.len() - 1);
+    let solid = |i: isize, j: isize| -> bool {
+        if i < 0 || j < 0 || i >= nx as isize || j >= nz as isize {
+            return false;
+        }
+        let (cx, cz) = ((xs[i as usize] + xs[i as usize + 1]) * 0.5, (zs[j as usize] + zs[j as usize + 1]) * 0.5);
+        !open.iter().any(|o| cx > o.0 && cx < o.1 && cz > o.2 && cz < o.3)
+    };
+    let mut wall = Mesh::new();
+    for y in [0.0, t] {
+        for z in &zs {
+            for x in &xs {
+                wall.add_vert(V3::new(*x, y, *z));
+            }
+        }
+    }
+    let vid = |i: usize, j: usize, back: bool| (if back { (nx + 1) * (nz + 1) } else { 0 } + j * (nx + 1) + i) as u32;
+    for j in 0..nz {
+        for i in 0..nx {
+            if !solid(i as isize, j as isize) {
+                continue;
+            }
+            wall.push_face(&[vid(i, j, false), vid(i + 1, j, false), vid(i + 1, j + 1, false), vid(i, j + 1, false)]);
+            wall.push_face(&[vid(i, j, true), vid(i, j + 1, true), vid(i + 1, j + 1, true), vid(i + 1, j, true)]);
+            let (ii, jj) = (i as isize, j as isize);
+            if !solid(ii, jj - 1) {
+                wall.push_face(&[vid(i, j, false), vid(i, j, true), vid(i + 1, j, true), vid(i + 1, j, false)]);
+            }
+            if !solid(ii, jj + 1) {
+                wall.push_face(&[vid(i, j + 1, false), vid(i + 1, j + 1, false), vid(i + 1, j + 1, true), vid(i, j + 1, true)]);
+            }
+            if !solid(ii - 1, jj) {
+                wall.push_face(&[vid(i, j, false), vid(i, j + 1, false), vid(i, j + 1, true), vid(i, j, true)]);
+            }
+            if !solid(ii + 1, jj) {
+                wall.push_face(&[vid(i + 1, j, false), vid(i + 1, j, true), vid(i + 1, j + 1, true), vid(i + 1, j + 1, false)]);
+            }
+        }
+    }
+    wall.compact();
+    let mut top = hgt;
+    if gable != 0.0 {
+        let rise = w * 0.5 * gable.to_radians().tan();
+        top = hgt + rise;
+        let lap = t * 0.02;
+        let mut g = prim::prism(&[(-w * 0.5 + between, hgt - lap), (w * 0.5 - between, hgt - lap), (0.0, top)], t);
+        // The prism stands in the XY plane and rises along z: lay it into the wall's XZ plane.
+        for p in &mut g.positions {
+            *p = V3::new(p.x, p.z, p.y);
+        }
+        crate::ops::recalc_normals(&mut g);
+        wall.append(&g);
+    }
+    // Frames, sills, lintels, mullions, glass, door.
+    let u = fh / 2.6;
+    let fwid = a.pos("frame", 0.05 * u)?;
+    let (mut trim, mut glass, mut doors, mut shut) = (Mesh::new(), Mesh::new(), Mesh::new(), Mesh::new());
+    let b = |m: &mut Mesh, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64| m.append(&box_mesh(V3::new(x0, y0, z0), V3::new(x1, y1, z1)));
+    let proud = 0.02 * u;
+    for o in &open {
+        let (x0, x1, z0, z1, is_door) = *o;
+        // Frame bars sit inside the opening and stand a little proud of the wall.
+        b(&mut trim, x0, x0 + fwid, -proud, t * 0.55, z0, z1);
+        b(&mut trim, x1 - fwid, x1, -proud, t * 0.55, z0, z1);
+        b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z1 - fwid, z1);
+        // Lintel over the opening.
+        b(&mut trim, x0 - 0.07 * u, x1 + 0.07 * u, -proud * 1.5, t * 0.3, z1, z1 + 0.11 * u);
+        if is_door {
+            b(&mut doors, x0 + fwid, x1 - fwid, t * 0.4, t * 0.55, z0, z1 - fwid);
+            // Plank lines and a handle.
+            let planks = ((x1 - x0) / (0.16 * u)).round().max(2.0) as usize;
+            for k in 1..planks {
+                let x = x0 + fwid + (x1 - x0 - 2.0 * fwid) * k as f64 / planks as f64;
+                b(&mut trim, x - 0.004 * u, x + 0.004 * u, t * 0.4 - 0.004 * u, t * 0.4, z0 + 0.02 * u, z1 - fwid - 0.02 * u);
+            }
+            b(&mut trim, x1 - fwid - 0.12 * u, x1 - fwid - 0.07 * u, t * 0.4 - 0.05 * u, t * 0.4, z0 + (z1 - z0) * 0.45, z0 + (z1 - z0) * 0.45 + 0.05 * u);
+            // Step.
+            b(&mut trim, x0 - 0.12 * u, x1 + 0.12 * u, -0.3 * u, 0.0, 0.0, 0.07 * u);
+        } else {
+            b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z0, z0 + fwid);
+            // Sill sticks out and is wider than the window.
+            b(&mut trim, x0 - 0.06 * u, x1 + 0.06 * u, -0.09 * u, t * 0.3, z0 - 0.05 * u, z0);
+            let (ix0, ix1, iz0, iz1) = (x0 + fwid, x1 - fwid, z0 + fwid, z1 - fwid);
+            let bar = fwid * 0.45;
+            for k in 1..panes.0 {
+                let x = ix0 + (ix1 - ix0) * k as f64 / panes.0 as f64;
+                b(&mut trim, x - bar * 0.5, x + bar * 0.5, t * 0.3, t * 0.5, iz0, iz1);
+            }
+            for k in 1..panes.1 {
+                let z = iz0 + (iz1 - iz0) * k as f64 / panes.1 as f64;
+                b(&mut trim, ix0, ix1, t * 0.3, t * 0.5, z - bar * 0.5, z + bar * 0.5);
+            }
+            b(&mut glass, ix0, ix1, t * 0.42, t * 0.46, iz0, iz1);
+            if shutters {
+                let sw = (x1 - x0) * 0.5;
+                b(&mut shut, x0 - sw - 0.01 * u, x0 - 0.01 * u, -0.035 * u, 0.0, z0, z1);
+                b(&mut shut, x1 + 0.01 * u, x1 + sw + 0.01 * u, -0.035 * u, 0.0, z0, z1);
+            }
+        }
+    }
+    let wall_color = a.color("color")?.unwrap_or([0.86, 0.8, 0.68]);
+    let made = add_part(s, a, &name, wall, wall_color, None)?;
+    let mut parts = vec![made.clone()];
+    let trim_color = a.color("trim_color")?.unwrap_or([0.36, 0.25, 0.17]);
+    if !trim.positions.is_empty() {
+        parts.push(add_part(s, a, &format!("{name}_trim"), trim, trim_color, None)?);
+    }
+    if !glass.positions.is_empty() {
+        let lit = a.bool_or("lit", false)?;
+        let gc = a.color("glass_color")?.unwrap_or(if lit { [1.0, 0.82, 0.45] } else { [0.55, 0.7, 0.8] });
+        let gn = add_part(s, a, &format!("{name}_glass"), glass, gc, None)?;
+        if let Some(i) = s.scene.index(&gn) {
+            let m = &mut s.scene.objects[i].1.mat;
+            if lit {
+                m.emission = gc;
+                m.emission_strength = 2.0;
+            } else {
+                m.roughness = 0.15;
+            }
+        }
+        parts.push(gn);
+    }
+    if !doors.positions.is_empty() {
+        parts.push(add_part(s, a, &format!("{name}_door"), doors, a.color("door_color")?.unwrap_or([0.42, 0.28, 0.16]), None)?);
+    }
+    if !shut.positions.is_empty() {
+        parts.push(add_part(s, a, &format!("{name}_shutters"), shut, a.color("shutter_color")?.unwrap_or([0.25, 0.4, 0.35]), None)?);
+    }
+    done(s, a, &made, json!({
+        "parts": parts,
+        "openings": open.len(),
+        "top": r3(top),
+        "layout": "the wall stands in the XZ plane: outside face at y = 0 looking toward -Y (the front), thickness going back to +y, base at z = 0, centred on x. For the other walls use 'rotate': [0, 0, 90 | 180 | 270] and 'at'",
+        "next": "one facade per wall with its own name, then `roof`. Corners: give the two side walls \"between\": the front wall's thickness, so they stop at its inner face instead of overlapping. `bevel` the trim, add corner posts or quoins, a plinth and beams as separate solids; `transform` with objects \"NAME*\" moves a whole wall set",
+    }))
+}

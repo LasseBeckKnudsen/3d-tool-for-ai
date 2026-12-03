@@ -773,6 +773,119 @@ pub fn op_scatter(s: &mut Session, a: &Args) -> R {
     done(s, a, &name, json!({"copies": count, "on": on_name, "note": "all copies are one object with the source's colour and material. The same seed gives the same layout"}))
 }
 
+/// Tapering, flattened locks growing out of a surface: hair, fur, grass, fronds, feathers, tentacles.
+pub fn op_strands(s: &mut Session, a: &Args) -> R {
+    let on_name = a.str_req("on")?;
+    let on = s.mesh(on_name)?.clone();
+    let count = a.int_or("count", 40)?.clamp(1, 5000) as usize;
+    let seg = a.int_or("segments", 6)?.clamp(3, 24) as u32;
+    let steps = a.int_or("steps", 5)?.clamp(2, 24) as usize;
+    crate::handlers::guard("strands", count * steps * seg as usize)?;
+    let pair = |key: &str, d: (f64, f64)| -> Result<(f64, f64), KilnError> {
+        match a.get(key) {
+            None => Ok(d),
+            Some(v) if v.is_number() => Ok((v.as_f64().unwrap(), v.as_f64().unwrap())),
+            Some(v) => v.as_array().filter(|l| l.len() == 2).and_then(|l| Some((l[0].as_f64()?, l[1].as_f64()?))).ok_or_else(|| err("E_PARAM", format!("strands: '{key}' must be a number or [min, max]"))),
+        }
+    };
+    let (lo, hi) = on.bbox().ok_or_else(|| err("E_NO_OP", "strands: the target has no surface"))?;
+    let ext = (hi - lo).max(V3::splat(1e-12));
+    let size = (hi - lo).length();
+    let length = pair("length", (size * 0.25, size * 0.4))?;
+    if length.0 <= 0.0 || length.1 < length.0 {
+        return Err(err("E_PARAM", "strands: 'length' must be positive, as a number or [min, max]"));
+    }
+    let width = pair("width", (length.1 * 0.22, length.1 * 0.22))?;
+    let flat = a.num_or("flat", 0.4)?.clamp(0.02, 1.0);
+    let droop = a.num_or("droop", 0.5)?.clamp(-1.0, 2.0);
+    let curl = a.num_or("curl", 0.15)?.clamp(0.0, 1.0);
+    let lean = a.num_or("lean", if a.has("direction") { 0.5 } else { 0.0 })?.clamp(0.0, 1.0);
+    let dir = a.vec3("direction")?.map(|d| d.normalize_or_zero()).unwrap_or(V3::ZERO);
+    let wh = match a.str("where")? {
+        None => None,
+        Some(src) => Some(crate::expr::parse(src, &["x", "y", "z", "nx", "ny", "nz", "u", "v", "w"]).map_err(|e| err("E_PARAM", format!("strands: 'where': {e}")).hint("variables: x y z (root position), nx ny nz (surface normal there), u v w (0..1 across the target's box). Example: \"w > 0.5 and ny > -0.3\" keeps roots on the upper half and off the face"))?),
+    };
+    let mut rng = Rng(a.int_or("seed", 1)? as u64 * 0x9E3779B97F4A7C15 + 0x7654321);
+    let (tris, _, _) = on.triangulate_corners();
+    let mut cum = vec![];
+    let mut keep = vec![];
+    let mut total = 0.0;
+    for t in &tris {
+        let (p0, p1, p2) = (on.positions[t[0] as usize], on.positions[t[1] as usize], on.positions[t[2] as usize]);
+        let nrm = (p1 - p0).cross(p2 - p0);
+        if let Some(w) = &wh {
+            let c = (p0 + p1 + p2) / 3.0;
+            let (n, q) = (nrm.normalize_or_zero(), (c - lo) / ext);
+            if crate::expr::eval(w, &[c.x, c.y, c.z, n.x, n.y, n.z, q.x, q.y, q.z]) == 0.0 {
+                continue;
+            }
+        }
+        total += nrm.length() * 0.5;
+        cum.push(total);
+        keep.push((p0, p1, p2));
+    }
+    if total <= 0.0 {
+        return Err(err("E_EMPTY_SELECTION", format!("strands: 'where' leaves no surface on '{on_name}' to grow from; it spans x {:.3}..{:.3}, y {:.3}..{:.3}, z {:.3}..{:.3}", lo.x, hi.x, lo.y, hi.y, lo.z, hi.z)));
+    }
+    let mut out = Mesh::new();
+    for _ in 0..count {
+        let r = rng.range(0.0, total);
+        let (p0, p1, p2) = keep[cum.partition_point(|c| *c < r).min(keep.len() - 1)];
+        let (mut u, mut v) = (rng.next(), rng.next());
+        if u + v > 1.0 {
+            u = 1.0 - u;
+            v = 1.0 - v;
+        }
+        let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+        let len = rng.range(length.0, length.1);
+        let wd = rng.range(width.0, width.1) * 0.5;
+        let mut d = (n * (1.0 - lean) + dir * lean).normalize_or_zero();
+        if d == V3::ZERO {
+            d = n;
+        }
+        // Sideways bend, random left or right, perpendicular to the growth direction.
+        let helper = if d.z.abs() < 0.9 { V3::Z } else { V3::X };
+        let side = d.cross(helper).normalize() * if rng.next() < 0.5 { -1.0 } else { 1.0 };
+        let bend = side * curl * rng.range(0.3, 1.0);
+        // Start a little inside the surface so the root is hidden.
+        let mut p = p0 + (p1 - p0) * u + (p2 - p0) * v - n * wd * flat * 0.5;
+        let mut path = vec![p];
+        let mut radii = vec![wd * 0.8];
+        for k in 1..steps {
+            let t = k as f64 / (steps - 1) as f64;
+            d = (d + (V3::NEG_Z * droop + bend) * (1.6 / (steps - 1) as f64)).normalize_or_zero();
+            p += d * len / (steps - 1) as f64;
+            path.push(p);
+            // Widest a third of the way along, then down to a point.
+            radii.push(wd * if t < 0.33 { 0.8 + 0.2 * t / 0.33 } else { (1.0 - (t - 0.33) / 0.67).powf(0.8).max(0.04) });
+        }
+        // The flat side lies against the surface.
+        let flow = (path[steps - 1] - path[0]).normalize_or_zero();
+        let mut wide = n.cross(flow);
+        if wide.length() < 0.2 {
+            let ang = rng.range(0.0, std::f64::consts::TAU);
+            let hx = if flow.z.abs() < 0.9 { flow.cross(V3::Z).normalize() } else { V3::X };
+            wide = hx * ang.cos() + flow.cross(hx) * ang.sin();
+        }
+        out.append(&crate::primitives::tube_flat(&path, &radii, seg, false, true, flat, Some(wide.normalize())));
+    }
+    let color = match a.get("color") {
+        Some(_) => None,
+        None => s.scene.index(on_name).map(|i| s.scene.objects[i].1.color),
+    };
+    let mut v = create(s, a, "strands", out)?;
+    let name = v["object"].as_str().unwrap_or("strands").to_string();
+    if let Some(ix) = s.scene.index(&name) {
+        s.scene.objects[ix].1.shade = Some(50.0);
+        if let Some(c) = color {
+            s.scene.objects[ix].1.color = c;
+        }
+    }
+    v["strands"] = json!(count);
+    v["note"] = json!("all strands are one object. Look at it from the side and back: raise 'droop' if they stick out, lower it if they hang flat; 'where' limits where roots sit. `fuse` with the head or body joins them into one skin");
+    Ok(v)
+}
+
 /// Run a list of operations several times with a counter, so repeated parts need no outside script.
 pub fn op_repeat(s: &mut Session, a: &Args) -> R {
     let count = a.int_or("count", 0)?;
@@ -869,11 +982,11 @@ format!("Parts with a distinctive outline (hair above all, also a ragged hem, a 
             "Then work down the detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}. A model made of untouched boxes, spheres and cylinders is a blockout, not a finished asset.",
         ],
     });
-    const SUBJECTS: &[&str] = &["humanoid", "creature", "nature", "vehicle", "environment", "prop"];
+    const SUBJECTS: &[&str] = &["humanoid", "creature", "plant", "building", "nature", "vehicle", "environment", "prop"];
     match a.str("subject")? {
         Some(sub) if SUBJECTS.contains(&sub) => v["recipe"] = crate::guide::playbook(sub).map(|p| p["steps"].clone()).unwrap_or(Value::Null),
         Some(sub) => return Err(err("E_PARAM", format!("blockout: unknown subject '{sub}'")).hint(format!("use one of: {}", SUBJECTS.join(", ")))),
-        None => v["recipe_next"] = json!("read the recipe for this kind of subject before building: {\"op\":\"guide\",\"topic\":\"humanoid\"} or creature, nature, vehicle, environment, prop (or pass \"subject\" to blockout to get it here)"),
+        None => v["recipe_next"] = json!("read the recipe for this kind of subject before building: {\"op\":\"guide\",\"topic\":\"humanoid\"} or creature, plant, building, nature, vehicle, environment, prop (or pass \"subject\" to blockout to get it here)"),
     }
     if let Some(i) = info {
         for k in ["aspect", "width_to_height", "bands", "symmetry"] {
@@ -1042,7 +1155,7 @@ pub fn op_sculpt(s: &mut Session, a: &Args) -> R {
 /// How much of the build so far is untouched basic shapes. Read from the operation log.
 pub fn detail_note(s: &Session) -> Option<Value> {
     const PLAIN: &[&str] = &["box", "sphere", "icosphere", "cylinder", "cone", "capsule", "torus"];
-    const SHAPING: &[&str] = &["prism", "lathe", "tube", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
+    const SHAPING: &[&str] = &["prism", "lathe", "tube", "loft", "reshape", "tree", "roof", "facade", "strands", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
     fn walk(v: &Value, plain: &mut usize, shaped: &mut usize, sculpt: &mut usize) {
         let Some(op) = v.get("op").and_then(|o| o.as_str()) else { return };
         if op == "reset" {

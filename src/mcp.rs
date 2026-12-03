@@ -136,7 +136,7 @@ impl Server {
     fn save(&self) {
         if let Some(p) = &self.project {
             if let Ok(s) = serde_json::to_string(&self.session.to_project()) {
-                let _ = std::fs::write(p, s);
+                let _ = crate::session::write_atomic(p, s.as_bytes());
             }
         }
     }

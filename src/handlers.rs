@@ -29,7 +29,7 @@ pub(crate) fn guard(op: &str, faces: usize) -> Result<(), KilnError> {
     Ok(())
 }
 
-fn rot_matrix(deg: V3) -> DMat4 {
+pub(crate) fn rot_matrix(deg: V3) -> DMat4 {
     DMat4::from_quat(DQuat::from_euler(EulerRot::ZYX, deg.z.to_radians(), deg.y.to_radians(), deg.x.to_radians()))
 }
 
@@ -310,7 +310,12 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
             }).collect()
         }
     };
-    create(s, a, "tube", prim::tube(&path, &radii, seg, closed, a.bool_or("caps", true)?))
+    let flat = a.num_or("flat", 1.0)?;
+    if !(0.02..=1.0).contains(&flat) {
+        return Err(err("E_PARAM", "tube: 'flat' is thickness divided by width, from 0.02 to 1 (1 is round)"));
+    }
+    let wide = a.vec3("wide")?;
+    create(s, a, "tube", prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide))
 }
 fn op_mesh(s: &mut Session, a: &Args) -> R {
     let verts = points3(a, "vertices")?;
@@ -1460,7 +1465,7 @@ pub static OPS: &[OpDef] = &[
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
         opt("closed", "boolean", "false", "Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis."),
     ], r#"{"op":"lathe","name":"vase","profile":[[0,0],[0.5,0],[0.7,0.8],[0.3,1.6],[0.4,1.8]],"segments":48}"#),
-    op!("tube", "create", op_tube, creates, "Round tube that follows a path of 3D points: pipes, handles, cables, limbs.", [
+    op!("tube", "create", op_tube, creates, "Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.", [
         req("path", "[[x,y,z],...]", "Centre line points."),
         opt("radius", "number", "0.1", "Tube radius."),
         opt("radii", "number[]", "none", "Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails."),
@@ -1468,6 +1473,8 @@ pub static OPS: &[OpDef] = &[
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
         opt("caps", "boolean", "true", "Close the two ends (ignored when closed)."),
+        opt("flat", "number", "1", "Thickness divided by width. 1 is round; 0.3 gives a ribbon. With tapering radii this makes hair locks, leaves, blades, straps, fins."),
+        opt("wide", "[x,y,z]", "sideways", "Direction the width runs in when flat (default: horizontal, across the path)."),
     ], r#"{"op":"tube","name":"handle","path":[[0,0,0],[0.5,0,0.3],[0.5,0,1],[0,0,1.3]],"radius":0.08,"smooth":2}"#),
     op!("mesh", "create", op_mesh, creates, "Build an object from raw vertices and faces. Wind each face counter-clockwise seen from outside.", [
         req("vertices", "[[x,y,z],...]", "Vertex positions."),
@@ -1525,17 +1532,110 @@ pub static OPS: &[OpDef] = &[
         opt("depth", "number", "none", "Cap on the guide's thickness in model units."),
         opt("resolution", "integer", "90", "Grid cells along the longer side: higher follows the outline more closely and costs triangles."),
         opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject."),
-        opt("subject", "string", "none", "humanoid, creature, nature, vehicle, environment or prop: the result then includes the recipe for that kind of subject, so no separate guide call is needed."),
+        opt("subject", "string", "none", "humanoid, creature, plant, building, nature, vehicle, environment or prop: the result then includes the recipe for that kind of subject, so no separate guide call is needed."),
     ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7,"subject":"humanoid"}"#),
+    op!("tree", "create", crate::procgen::op_tree, creates, "A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs. Branches grow by space colonisation (they compete for the space in the crown, like real trees), their thickness follows the pipe model (a branch is as thick as its children together), leaves are turned by the golden angle. Makes NAME (wood) and NAME_leaves. Bushes, shrubs and bare winter trees too.", [
+        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
+        opt("spread", "number", "0.75 x height", "Crown width for the default single crown."),
+        opt("crown", "object[]", "one ellipsoid", "Crown volumes the branches grow into: [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses."),
+        opt("crown_from", "string | string[]", "none", "Use existing objects as crown volumes (e.g. the blockout's crown masses, \"crown_*\")."),
+        opt("trunk_height", "number", "to the crown's underside", "Height where branching starts. Low for bushes and old oaks, high for pines and palms."),
+        opt("trunk_radius", "number", "0.045 x height", "Radius of the trunk at the ground."),
+        opt("twigs", "integer", "260", "Density of branching: how many points in the crown the branches must reach."),
+        opt("resolution", "integer", "34", "Growth steps per tree height. Higher gives smoother, denser branches."),
+        opt("gnarl", "number", "0.25", "How crooked the trunk and branches are, 0 to 1.5."),
+        opt("lift", "number", "0.1", "Branches curve up (positive) or weep down (negative), -1 to 1."),
+        opt("taper", "number", "2.4", "Pipe-model exponent: 2 keeps branches thick, 3 thins them fast."),
+        opt("reach", "number", "height", "How far a branch senses free crown space."),
+        opt("roots", "integer", "5", "Root flares at the base (0 for none)."),
+        opt("leaves", "integer", "320", "Number of leaves (0 for a bare tree)."),
+        opt("leaf_size", "number", "0.07 x height", "Leaf length. Stylised trees want few, large leaves."),
+        opt("leaf_droop", "number", "0.3", "How much leaves hang."),
+        opt("leaf_color", "color", "green", "Leaf colour ('color' is the wood)."),
+        opt("segments", "integer", "10", "Points around the trunk; thinner branches get fewer."),
+        opt("seed", "integer", "1", "Same seed, same tree."),
+    ], r#"{"op":"tree","name":"oak","height":5,"crown":[{"center":[0,0,3.6],"size":[2.2,2.0,1.4]},{"center":[1.2,0,2.8],"size":[1.0,1.0,0.8]}],"gnarl":0.5,"leaf_size":0.4,"leaves":250}"#),
+    op!("roof", "create", crate::procgen::op_roof, creates, "A roof with thickness and overhang over a rectangular building, in the standard forms, with optional courses of tiles. z = 0 of the roof is the top of the walls. Makes NAME and, with tiles, NAME_tiles.", [
+        opt("width", "number", "4", "Building size along x (wall to wall, without overhang)."),
+        opt("depth", "number", "3", "Building size along y."),
+        opt("type", "string", "gable", "gable (two slopes), hip (four slopes), pyramid (four slopes to a point: towers, pavilions), shed (one slope), gambrel (barn: steep then shallow), mansard (steep on all four sides, shallow top)."),
+        opt("pitch", "number", "40", "Slope in degrees. 20 to 30 is low and modern, 40 to 50 a cottage, 55 to 65 steep fairy-tale or alpine."),
+        opt("overhang", "number", "6% of the smaller side", "How far the roof sticks out past the walls."),
+        opt("thickness", "number", "3% of the smaller side", "Thickness of the roof slab."),
+        opt("ridge", "x | y", "the longer side", "Direction the ridge runs."),
+        opt("lower_pitch", "number", "68", "Gambrel and mansard: slope of the steep lower part."),
+        opt("break", "number", "0.3", "Gambrel and mansard: where the slope changes, as a share of the run."),
+        opt("tiles", "integer", "0", "Courses of tiles or shingles up each slope, as stepped overlapping strips (0 for a plain roof). 8 to 14 reads well."),
+        opt("tile_thickness", "number", "half the roof thickness", "How far each course stands up at its lower edge."),
+        opt("tile_color", "color", "a darker roof colour", "Colour of the tile courses."),
+    ], r#"{"op":"roof","name":"roof","width":4,"depth":3,"type":"gable","pitch":45,"overhang":0.3,"tiles":10,"at":[0,0,2.6]}"#),
+    op!("facade", "create", crate::procgen::op_facade, creates, "A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. Makes NAME (wall), NAME_trim, NAME_glass, NAME_door, NAME_shutters. The wall's outside face is at y = 0 looking to the front (-Y), base at z = 0, centred on x.", [
+        opt("width", "number", "4", "Wall width."),
+        opt("height", "number", "2.6", "Wall height to the eaves (all floors together)."),
+        opt("floors", "integer", "1", "Number of storeys."),
+        opt("bays", "integer", "3", "Number of window positions across."),
+        opt("thickness", "number", "9% of a floor", "Wall thickness; the reveal depth that makes the wall read as solid."),
+        opt("door", "integer", "none", "Bay (from 0 at the left) that has the door on the ground floor."),
+        opt("skip", "[floor,bay][]", "none", "Positions left as plain wall, e.g. [[0,0],[1,2]]."),
+        opt("window_width", "number", "45% of a bay", "Window opening width."),
+        opt("window_height", "number", "45% of a floor", "Window opening height."),
+        opt("sill_height", "number", "33% of a floor", "Height of the window's lower edge above its floor."),
+        opt("door_width", "number", "fits the bay", "Door opening width."),
+        opt("door_height", "number", "80% of a floor", "Door opening height."),
+        opt("panes", "[columns,rows]", "[2,2]", "Glass panes per window, divided by glazing bars."),
+        opt("frame", "number", "scaled to the floor", "Frame bar width."),
+        opt("shutters", "boolean", "false", "A shutter on each side of every window."),
+        opt("between", "number", "0", "For a side wall that runs between two others: their thickness. The wall is shortened by that much at each end so the corners do not overlap."),
+        opt("gable", "number", "0", "Roof pitch in degrees: adds the triangular gable top to this wall (use the roof's pitch)."),
+        opt("lit", "boolean", "false", "Glass glows warm, as at night."),
+        opt("trim_color", "color", "dark wood", "Frames, sills, lintels."),
+        opt("glass_color", "color", "pale blue", "Glass."),
+        opt("door_color", "color", "wood", "Door leaf."),
+        opt("shutter_color", "color", "green", "Shutters."),
+    ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"shutters":true}"#),
+    op!("loft", "create", h4::op_loft, creates, "One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. Each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. Use it instead of stacking boxes and cylinders.", [
+        opt("sections", "object[]", "none", "Cross-sections in order along the axis: {\"at\": position along the axis, \"size\": [half width, half depth], \"offset\": [u, v] centre shift (optional), \"square\": 0 round to 1 boxy (optional)}. For axis z the size is [x, y]; for axis y it is [x, z]; for axis x it is [y, z]."),
+        opt("rings", "[[x,y,z],...][]", "none", "Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order."),
+        opt("axis", "x | y | z", "z", "Direction the sections are stacked along."),
+        opt("segments", "integer", "24", "Points around each section."),
+        opt("smooth", "integer", "3", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides)."),
+        opt("caps", "boolean", "true", "Close the two ends."),
+    ], r#"{"op":"loft","name":"torso","sections":[{"at":0.8,"size":[0.16,0.1]},{"at":1.0,"size":[0.14,0.09]},{"at":1.25,"size":[0.2,0.11],"square":0.3},{"at":1.35,"size":[0.08,0.07]}]}"#),
+    op!("strands", "create", h3::op_strands, creates, "Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles. Each strand starts inside the surface, is widest a third of the way along and ends in a point. Far better than spheres or cones for anything that reads as locks or blades.", [
+        req("on", "string", "Object whose surface the strands grow from (scalp, body, ground)."),
+        opt("where", "expression", "whole surface", "Rule for where roots may sit, on x y z, nx ny nz (surface normal), u v w (0..1 across the object's box). E.g. \"w > 0.45 and ny > -0.2\" for a scalp that leaves the face free, \"nz > 0.7\" for the top of the ground."),
+        opt("count", "integer", "40", "Number of strands."),
+        opt("length", "number | [min,max]", "25-40% of the object", "Strand length."),
+        opt("width", "number | [min,max]", "22% of length", "Width at the widest point."),
+        opt("flat", "number", "0.4", "Thickness divided by width: 1 round (tentacles, spikes), 0.1 blade (grass, feathers)."),
+        opt("droop", "number", "0.5", "Pull of gravity along the strand: 0 sticks straight out, 1 hangs, negative lifts."),
+        opt("curl", "number", "0.15", "Random sideways bend, 0 to 1."),
+        opt("direction", "[x,y,z]", "surface normal", "Direction to comb the strands toward."),
+        opt("lean", "number", "0.5 with direction", "How strongly they follow 'direction' instead of the surface normal, 0 to 1."),
+        opt("segments", "integer", "6", "Points around each strand."),
+        opt("steps", "integer", "5", "Points along each strand."),
+        opt("seed", "integer", "1", "Same seed, same layout."),
+    ], r#"{"op":"strands","name":"hair","on":"head","where":"w > 0.45 and ny > -0.2","count":60,"length":[0.08,0.14],"droop":0.8}"#),
+    op!("reshape", "modify", h4::op_reshape, mutates, "Move or delete vertices by a rule written as a small expression. This is the per-vertex scripting step: cut an opening by position, add grooves or waves, flare a hem, flatten a base, taper or bulge by height. Variables: x y z (position), nx ny nz (normal), u v w (0..1 across the object's box in x, y, z), i (vertex number). Functions: sin cos abs sqrt min max pow clamp mix smoothstep noise(x,y,z) if(cond,a,b) and more.", [
+        req("object", "string", "Object to change."),
+        opt("where", "expression", "all vertices", "Rule that picks vertices, e.g. \"z > 1.2 and y < 0\" or \"w < 0.1\"."),
+        opt("x", "expression", "unchanged", "New x of each picked vertex, e.g. \"x * (1 + 0.3*w)\"."),
+        opt("y", "expression", "unchanged", "New y."),
+        opt("z", "expression", "unchanged", "New z, e.g. \"max(z, 0)\" for a flat base."),
+        opt("push", "expression", "0", "Distance to move each picked vertex along its normal, e.g. \"0.02*noise(x*4,y*4,z*0.8)\" for bark grooves."),
+        opt("weight", "expression", "1", "How much of the move to apply, 0 to 1, e.g. \"smoothstep(0.2, 0.6, w)\" to fade it in with height."),
+        opt("delete", "boolean", "false", "Delete the picked vertices and the faces that use them, leaving an opening."),
+    ], r#"{"op":"reshape","object":"tunic","where":"w < 0.25","x":"x*(1+0.4*(0.25-w))","y":"y*(1+0.4*(0.25-w))"}"#),
     op!("skin", "create", h4::op_skin, creates, "One connected body from a skeleton of limbs: every limb is a path of points with a radius at each point, and all of them are fused into a single smooth skin with rounded joints. Round from every angle, unlike an inflated outline. With `image` the limbs are read from the picture (its medial-axis skeleton: torso, head, arms, legs at their real positions and widths); the result lists the limbs so you can correct depth and positions, add limbs and run it again.", [
         opt("image", "string", "none", "Reference picture seen from the front, on a plain background. Limbs are read from it when `limbs` is not given, and the front outline is trimmed to it."),
-        opt("limbs", "object[]", "from the image", "Each limb: {\"name\":\"arm_left\",\"path\":[[x,y,z],...],\"radii\":[r,...] or one number,\"depth\":1,\"color\":\"#rrggbb\"}. `depth` is front-to-back thickness as a share of the width, one number or one per point: 1 is round, 0.6 is a flattish chest."),
+        opt("limbs", "object[]", "from the image", "Each limb: {\"name\":\"arm_left\",\"path\":[[x,y,z],...],\"radii\":[r,...] or one number,\"depth\":1,\"color\":\"#rrggbb\"}. A limb with \"carve\": true is CUT OUT of the body with a soft edge instead of added: eye sockets, mouths, nostrils, bowls, hollows, the opening of a shell or sleeve. `depth` is front-to-back thickness as a share of the width, one number or one per point: 1 is round, 0.6 is a flattish chest."),
         opt("height", "number", "1", "With `image`: height of the subject in model units."),
         opt("outline", "boolean", "false", "With `image`: also trim the front of the skin to the picture's exact outline. Follows clothes and hair tufts exactly from the front but leaves a cut rim; off gives a clean rounded body."),
         opt("blend", "number", "2 voxels", "How far joints between limbs are rounded, in model units."),
         opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
-        opt("colors", "boolean", "false", "Off: a plain shape. On: flat colours on the skin, taken from the picture's colour areas (with `image`) or from each limb's `color`."),
+        opt("colors", "boolean", "on when limbs have colours", "Flat colours on the skin, from each limb's `color`, or with `image` (off by default there) from the picture's colour areas."),
+        opt("max_triangles", "integer", "500 per limb point, 4000 to 24000", "Triangle budget; the skin is reduced to it. 0 keeps the full voxel density."),
         opt("threshold", "number", "80", "With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects."),
     ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
@@ -1908,8 +2008,8 @@ pub static OPS: &[OpDef] = &[
         opt("var", "string", "i", "Name of the counter."),
         opt("vars", "object", "none", "Extra named values usable as \"$name\" and inside expressions."),
     ], r#"{"op":"repeat","count":6,"ops":[{"op":"box","name":"step_${i}","size":[1,0.3,0.1],"at":[0,"=i*0.3","=i*0.1"]}]}"#),
-    op!("guide", "session", h2::op_guide, reads, "Recipes by subject (humanoid, creature, nature, vehicle, environment, prop) and playbooks by technique: which tools and methods fit, step by step with example operations. Read the recipe for your subject before starting.", [
-        opt("topic", "string", "list topics", "A subject recipe: humanoid, creature, nature, vehicle, environment or prop. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
+    op!("guide", "session", h2::op_guide, reads, "Recipes by subject (humanoid, creature, plant, building, nature, vehicle, environment, prop), which tool to use when (tools), what to do when primitives are not enough (organic), and playbooks by technique: which tools and methods fit, step by step with example operations. Read the recipe for your subject before starting.", [
+        opt("topic", "string", "list topics", "A subject recipe: humanoid, creature, plant, building, nature, vehicle, environment or prop. Or tools, organic. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
     ], r#"{"op":"guide","topic":"humanoid"}"#),
     op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string", "none", "Operation name, or \"selection\" for the face selection syntax.")], r#"{"op":"ops","name":"extrude"}"#),
 ];
@@ -2023,5 +2123,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | nature | vehicle | environment | prop";
+pub const START: &str = "HOW TO START\n  With a reference picture, the first operation is always blockout: {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}\n  It gives a plain base body built from the picture's skeleton (editable limbs), the picture's parts with sizes and colours, and a render beside the reference. Correct its depth, then build on it.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

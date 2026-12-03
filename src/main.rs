@@ -51,8 +51,16 @@ START
   Plain boxes, spheres and cylinders are for blocking out only; the steps from
   blockout to finished asset: kiln do '{"op":"guide","topic":"detail"}'
   There is a recipe per kind of subject. Read yours before building:
-    kiln do '{"op":"guide","topic":"humanoid"}'   (or creature, nature,
-    vehicle, environment, prop)
+    kiln do '{"op":"guide","topic":"humanoid"}'   (or creature, plant,
+    building, nature, vehicle, environment, prop)
+  Generators do the heavy lifting: tree, facade, roof, strands, skin, loft.
+  Which tool for which job: kiln do '{"op":"guide","topic":"tools"}'
+  Soft or irregular shapes:  kiln do '{"op":"guide","topic":"organic"}'
+
+MANY INSTANCES
+  kiln has no server and no shared state: every call is its own process
+  (a few ms, about 13 MB). Give each agent, or each part built in parallel,
+  its own --project file. Calls on the same project file wait for each other.
 
 EXAMPLE
   kiln do '[{"op":"box","name":"body","size":[2,1,1],"anchor":"bottom"},
@@ -122,7 +130,7 @@ fn open_session(c: &Cli) -> Result<Session, String> {
 fn save_session(c: &Cli, s: &Session) -> Result<(), String> {
     if let Some(p) = &c.project {
         let text = serde_json::to_string(&s.to_project()).map_err(|e| e.to_string())?;
-        std::fs::write(p, text).map_err(|e| format!("cannot write project {}: {e}", p.display()))?;
+        kiln::session::write_atomic(p, text.as_bytes()).map_err(|e| format!("cannot write project {}: {e}", p.display()))?;
     }
     Ok(())
 }
@@ -140,6 +148,14 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
         ),
         Value::Object(_) => (vec![v.clone()], c.atomic),
         _ => return usage_error("expected an array of operations or one operation object"),
+    };
+    // Several processes may share one project file: each waits for its turn, so no change is lost.
+    let _lock = match &c.project {
+        Some(p) => match kiln::session::lock_project(p, true) {
+            Ok(l) => Some(l),
+            Err(e) => return usage_error(&e),
+        },
+        None => None,
     };
     let mut s = match open_session(c) {
         Ok(s) => s,
@@ -231,6 +247,13 @@ fn main() -> ExitCode {
             None => usage_error("`kiln do` needs a JSON argument"),
         },
         "mcp" => {
+            let _lock = match &c.project {
+                Some(p) => match kiln::session::lock_project(p, false) {
+                    Ok(l) => Some(l),
+                    Err(e) => return usage_error(&e),
+                },
+                None => None,
+            };
             let session = match open_session(&c) {
                 Ok(s) => s,
                 Err(e) => return usage_error(&e),

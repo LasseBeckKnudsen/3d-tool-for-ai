@@ -725,3 +725,28 @@ fn scene_from(v: &Value) -> Result<Scene, KilnError> {
     }
     Ok(scene)
 }
+
+/// Write a file so that a reader never sees it half written: temp file beside it, then rename.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp{}", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Hold `<project>.lock` so that two processes do not load, change and save the same project at once.
+/// `wait` blocks until the other process is done; without it a busy project is an error.
+pub fn lock_project(path: &std::path::Path, wait: bool) -> Result<std::fs::File, String> {
+    let mut l = path.as_os_str().to_owned();
+    l.push(".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::path::PathBuf::from(&l)).map_err(|e| format!("cannot create lock file for project {}: {e}", path.display()))?;
+    if wait {
+        f.lock().map_err(|e| format!("cannot lock project {}: {e}", path.display()))?;
+    } else if f.try_lock().is_err() {
+        return Err(format!("project {} is in use by another kiln process (a running `kiln mcp` server holds it); give each agent its own --project file", path.display()));
+    }
+    Ok(f)
+}

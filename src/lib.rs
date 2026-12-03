@@ -20,4 +20,6 @@ pub mod imgcmp;
 pub mod handlers2;
 pub mod handlers3;
 pub mod handlers4;
+pub mod expr;
+pub mod procgen;
 pub mod skeleton;

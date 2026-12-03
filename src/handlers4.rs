@@ -14,6 +14,8 @@ struct Limb {
     radii: Vec<f64>,
     depth: Vec<f64>,
     color: Option<[f32; 3]>,
+    /// Cut this shape out of the body instead of adding it (smooth subtraction).
+    carve: bool,
 }
 
 fn r3(x: f64) -> f64 {
@@ -60,7 +62,7 @@ fn parse_limbs(v: &Value) -> Result<Vec<Limb>, KilnError> {
         if depth.iter().any(|d| !(*d > 0.02)) {
             return Err(bad(i, "'depth' must be above 0.02"));
         }
-        out.push(Limb { name: l.get("name").and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| format!("limb_{}", i + 1)), path, radii, depth, color: l.get("color").and_then(parse_color) });
+        out.push(Limb { name: l.get("name").and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| format!("limb_{}", i + 1)), path, radii, depth, color: l.get("color").and_then(parse_color), carve: l.get("carve").and_then(|c| c.as_bool()).unwrap_or(false) });
     }
     if out.is_empty() {
         return Err(err("E_PARAM", "skin: 'limbs' is empty"));
@@ -226,7 +228,7 @@ fn limbs_from_image(s: &Session, a: &Args, height: f64) -> Result<(Vec<Limb>, Ou
             }
         }
         let color = (cnt > 0.0).then(|| [(acc[0] / cnt / 255.0) as f32, (acc[1] / cnt / 255.0) as f32, (acc[2] / cnt / 255.0) as f32]);
-        limbs.push(Limb { name, path: conv.iter().map(|c| c.0).collect(), radii: conv.iter().map(|c| c.1).collect(), depth, color });
+        limbs.push(Limb { name, path: conv.iter().map(|c| c.0).collect(), radii: conv.iter().map(|c| c.1).collect(), depth, color, carve: false });
     }
     let regions = if a.bool_or("colors", false)? { Some(imgcmp::segment(&pic, &mask, 6, 0.012)) } else { None };
     Ok((limbs, Outline { mask, cx, y1, s: scale, dt, f, gw, gh, bx0: bx0 as f64, by0: by0 as f64, regions }))
@@ -262,6 +264,9 @@ fn limbs_json(limbs: &[Limb]) -> Value {
                 });
                 if let Some(c) = l.color {
                     v["color"] = json!(crate::handlers::hex(c));
+                }
+                if l.carve {
+                    v["carve"] = json!(true);
                 }
                 v
             })
@@ -301,6 +306,11 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
         }
         (None, false) => return Err(err("E_MISSING_PARAM", "skin: give 'limbs', or 'image' to read them from a picture")),
     };
+    let mut limbs = limbs;
+    limbs.sort_by_key(|l| l.carve);
+    if limbs.iter().all(|l| l.carve) {
+        return Err(err("E_PARAM", "skin: every limb is a carve; at least one must add material"));
+    }
     let outline = if a.bool_or("outline", false)? { outline } else { None };
     let res = a.int_or("resolution", 110)?.clamp(24, 260) as usize;
     let smooth = a.int_or("smooth", 2)?.min(10);
@@ -344,6 +354,19 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
                     let d = limb_dist(l, p, fat) as f32;
                     let id = (k * n[1] + j) * n[0] + i;
                     let cur = field[id];
+                    if l.carve {
+                        // Smooth subtraction: the mirror image of the smooth union below.
+                        if cur < far * 0.5 {
+                            let nd = -d;
+                            field[id] = if blend > 0.0 {
+                                let h = (blend - (cur - nd).abs()).max(0.0) / blend;
+                                cur.max(nd) + h * h * blend * 0.25
+                            } else {
+                                cur.max(nd)
+                            };
+                        }
+                        continue;
+                    }
                     field[id] = if blend > 0.0 && cur < far * 0.5 {
                         let h = (blend - (cur - d).abs()).max(0.0) / blend;
                         cur.min(d) - h * h * blend * 0.25
@@ -389,6 +412,15 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
         return Err(err("E_GEOMETRY", "skin: nothing came out").hint("the limbs may be thinner than a grid cell: raise `resolution` or the radii"));
     }
     crate::ops::smooth(&mut m, smooth, 0.5, false);
+    // A skin does not need voxel density: small parts would otherwise come out with tens of thousands of triangles.
+    let dense = m.num_triangles();
+    let budget = match a.get("max_triangles") {
+        Some(_) => a.int_or("max_triangles", 0)? as usize,
+        None => (limbs.iter().map(|l| l.path.len()).sum::<usize>() * 500).clamp(4000, 24000),
+    };
+    if budget >= 200 && dense > budget {
+        m = crate::ops::decimate(&m, budget);
+    }
     // Colour per face from the nearest limb, stored in a small palette texture.
     let fallback = [0.72f32, 0.70, 0.67];
     let mut palette: Vec<[f32; 3]> = Vec::new();
@@ -399,14 +431,15 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
             palette.push(*c);
         }
     }
-    let want_colors = a.bool_or("colors", false)?;
+    // Limbs that carry a colour show it unless colours are switched off.
+    let want_colors = a.bool_or("colors", !from_image && limbs.iter().any(|l| l.color.is_some()))?;
     let mut face_col: Vec<[f32; 3]> = Vec::new();
     if want_colors {
         for f in 0..m.num_faces() {
             let c = m.face_centroid(f);
             // The picture's colour area where there is one, otherwise the nearest limb's colour.
             let col = outline.as_ref().and_then(|o| o.region_color(c.x, c.z)).map(quant).unwrap_or_else(|| {
-                let best = (0..limbs.len()).min_by(|x, y| limb_dist(&limbs[*x], c, 1.0).partial_cmp(&limb_dist(&limbs[*y], c, 1.0)).unwrap()).unwrap();
+                let best = (0..limbs.len()).filter(|i| !limbs[*i].carve).min_by(|x, y| limb_dist(&limbs[*x], c, 1.0).partial_cmp(&limb_dist(&limbs[*y], c, 1.0)).unwrap()).unwrap();
                 cols[best]
             });
             if !palette.contains(&col) {
@@ -465,4 +498,232 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
         "change `limbs` and run again to adjust: points move the limb, `radii` set its width, `depth` its front-to-back thickness as a share of the width"
     });
     Ok(v)
+}
+
+/// One cross-section of a loft: position along the axis, half sizes, centre shift, squareness.
+#[derive(Clone, Copy)]
+struct Section {
+    at: f64,
+    a: f64,
+    b: f64,
+    u: f64,
+    v: f64,
+    sq: f64,
+}
+
+fn section_lerp(p: &[Section], i: usize, t: f64) -> Section {
+    // Catmull-Rom through the sections, so the sides curve instead of kinking.
+    let n = p.len();
+    let g = |k: isize| p[k.clamp(0, n as isize - 1) as usize];
+    let (p0, p1, p2, p3) = (g(i as isize - 1), g(i as isize), g(i as isize + 1), g(i as isize + 2));
+    let cr = |a: f64, b: f64, c: f64, d: f64| 0.5 * ((2.0 * b) + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (-a + 3.0 * b - 3.0 * c + d) * t * t * t);
+    let lo = |x: f64, y: f64| x.min(y);
+    let hi = |x: f64, y: f64| x.max(y);
+    // Keep interpolated values inside the range of the two sections they sit between.
+    let cl = |val: f64, x: f64, y: f64| val.clamp(lo(x, y) - 0.15 * (x - y).abs(), hi(x, y) + 0.15 * (x - y).abs());
+    Section {
+        at: p1.at + (p2.at - p1.at) * t,
+        a: cl(cr(p0.a, p1.a, p2.a, p3.a), p1.a, p2.a).max(1e-5),
+        b: cl(cr(p0.b, p1.b, p2.b, p3.b), p1.b, p2.b).max(1e-5),
+        u: cl(cr(p0.u, p1.u, p2.u, p3.u), p1.u, p2.u),
+        v: cl(cr(p0.v, p1.v, p2.v, p3.v), p1.v, p2.v),
+        sq: (p1.sq + (p2.sq - p1.sq) * t).clamp(0.0, 1.0),
+    }
+}
+
+pub fn op_loft(s: &mut Session, a: &Args) -> R {
+    let caps = a.bool_or("caps", true)?;
+    let mut loops: Vec<Vec<V3>> = vec![];
+    if let Some(r) = a.get("rings") {
+        let bad = || err("E_PARAM", "loft: 'rings' must be a list of 2 or more loops, each a list of 3 or more [x,y,z] points, all loops the same length");
+        for l in r.as_array().ok_or_else(bad)? {
+            let mut pts = vec![];
+            for p in l.as_array().ok_or_else(bad)? {
+                let c: Vec<f64> = p.as_array().map(|c| c.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                if c.len() != 3 {
+                    return Err(bad());
+                }
+                pts.push(V3::new(c[0], c[1], c[2]));
+            }
+            loops.push(pts);
+        }
+        if loops.len() < 2 || loops[0].len() < 3 || loops.iter().any(|l| l.len() != loops[0].len()) {
+            return Err(bad());
+        }
+    } else {
+        let bad = |why: &str| err("E_PARAM", &format!("loft: {why}. Give 'sections' like [{{\"at\":0,\"size\":[0.2,0.1]}},{{\"at\":0.5,\"size\":[0.1,0.1],\"square\":0.5}}]"));
+        let list = a.get("sections").and_then(|v| v.as_array()).ok_or_else(|| bad("needs 'sections' (or 'rings')"))?;
+        let mut secs = vec![];
+        for e in list {
+            let o = e.as_object().ok_or_else(|| bad("every section is an object"))?;
+            for k in o.keys() {
+                if !["at", "size", "offset", "square"].contains(&k.as_str()) {
+                    return Err(bad(&format!("unknown section field '{k}' (use at, size, offset, square)")));
+                }
+            }
+            let at = o.get("at").and_then(|v| v.as_f64()).ok_or_else(|| bad("every section needs a number 'at'"))?;
+            let pair = |k: &str| -> Option<(f64, f64)> {
+                let v = o.get(k)?;
+                if let Some(n) = v.as_f64() {
+                    return Some((n, n));
+                }
+                let l = v.as_array()?;
+                Some((l.first()?.as_f64()?, l.get(1)?.as_f64()?))
+            };
+            let (sa, sb) = pair("size").ok_or_else(|| bad("every section needs 'size': [half width, half depth]"))?;
+            if sa < 0.0 || sb < 0.0 {
+                return Err(bad("sizes must not be negative"));
+            }
+            let (u, v) = if o.contains_key("offset") { pair("offset").ok_or_else(|| bad("'offset' is [u, v]"))? } else { (0.0, 0.0) };
+            let sq = o.get("square").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0);
+            secs.push(Section { at, a: sa.max(1e-5), b: sb.max(1e-5), u, v, sq });
+        }
+        if secs.len() < 2 {
+            return Err(bad("needs at least 2 sections"));
+        }
+        if secs.windows(2).any(|w| (w[1].at - w[0].at).abs() < 1e-9) || !(secs.windows(2).all(|w| w[1].at > w[0].at) || secs.windows(2).all(|w| w[1].at < w[0].at)) {
+            return Err(bad("'at' must keep rising (or keep falling) from one section to the next"));
+        }
+        let smooth = a.int_or("smooth", 3)?.clamp(0, 12) as usize;
+        let seg = a.int_or("segments", 24)?.clamp(3, 256) as usize;
+        let mut all = vec![];
+        for i in 0..secs.len() - 1 {
+            all.push(secs[i]);
+            for k in 1..=smooth {
+                all.push(section_lerp(&secs, i, k as f64 / (smooth + 1) as f64));
+            }
+        }
+        all.push(*secs.last().unwrap());
+        let axis = a.str("axis")?.unwrap_or("z").to_string();
+        if !["x", "y", "z"].contains(&axis.as_str()) {
+            return Err(err("E_PARAM", "loft: axis must be x, y or z"));
+        }
+        for sc in &all {
+            // Superellipse: exponent 2 is an ellipse, higher is boxier.
+            let e = 2.0 / (2.0 + sc.sq * 8.0);
+            let mut ring = vec![];
+            for j in 0..seg {
+                let t = std::f64::consts::TAU * j as f64 / seg as f64;
+                let (c, sn) = (t.cos(), t.sin());
+                let u = sc.u + sc.a * c.signum() * c.abs().powf(e);
+                let v = sc.v + sc.b * sn.signum() * sn.abs().powf(e);
+                ring.push(match axis.as_str() {
+                    "x" => V3::new(sc.at, u, v),
+                    "y" => V3::new(u, sc.at, v),
+                    _ => V3::new(u, v, sc.at),
+                });
+            }
+            loops.push(ring);
+        }
+    }
+    let n = loops[0].len() as u32;
+    let mut m = Mesh::new();
+    for l in &loops {
+        for p in l {
+            m.add_vert(*p);
+        }
+    }
+    for i in 0..loops.len() as u32 - 1 {
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            m.push_face(&[i * n + j, i * n + j1, (i + 1) * n + j1, (i + 1) * n + j]);
+        }
+    }
+    if caps {
+        let first: Vec<u32> = (0..n).rev().collect();
+        let last: Vec<u32> = (0..n).map(|j| (loops.len() as u32 - 1) * n + j).collect();
+        m.push_face(&first);
+        m.push_face(&last);
+    }
+    if m.signed_volume() < 0.0 {
+        m.flip();
+    }
+    let v = create(s, a, "loft", m)?;
+    if let Some(ix) = v["object"].as_str().and_then(|n| s.scene.index(n)) {
+        s.scene.objects[ix].1.shade = Some(40.0);
+    }
+    Ok(v)
+}
+
+const RESHAPE_VARS: &[&str] = &["x", "y", "z", "nx", "ny", "nz", "u", "v", "w", "i"];
+
+/// Pick vertices by a rule and move or delete them: the "small script on vertices" that a tool call otherwise cannot do.
+pub fn op_reshape(s: &mut Session, a: &Args) -> R {
+    let name = crate::handlers::object_name(a)?;
+    let compile = |key: &str| -> Result<Option<crate::expr::Node>, KilnError> {
+        match a.get(key) {
+            None => Ok(None),
+            Some(v) => {
+                let src = match v {
+                    Value::String(t) => t.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => (if *b { "1" } else { "0" }).to_string(),
+                    _ => return Err(err("E_PARAM", format!("reshape: '{key}' must be an expression in a string, e.g. \"z > 0.5 and y < 0\""))),
+                };
+                crate::expr::parse(&src, RESHAPE_VARS).map(Some).map_err(|e| err("E_PARAM", format!("reshape: '{key}': {e}")).hint("variables: x y z (position), nx ny nz (normal), u v w (0..1 across the object's box in x, y, z), i (vertex number). Operators: + - * / % ^, < > <= >= == !=, and or not. Functions: sin cos tan abs sqrt floor ceil sign exp log min max pow atan2 mod step clamp mix smoothstep noise(x,y,z) length(x,y,z) if(cond,a,b). Constant: pi"))
+            }
+        }
+    };
+    let (wh, ex, ey, ez, push, strength) = (compile("where")?, compile("x")?, compile("y")?, compile("z")?, compile("push")?, compile("weight")?);
+    let delete = a.bool_or("delete", false)?;
+    let moves = ex.is_some() || ey.is_some() || ez.is_some() || push.is_some();
+    if delete == moves {
+        return Err(err("E_PARAM", "reshape: give either new positions ('x', 'y', 'z' and/or 'push') or 'delete': true").hint("example: {\"op\":\"reshape\",\"object\":\"trunk\",\"push\":\"0.03*noise(x*3,y*3,z*0.6)\"} or {\"op\":\"reshape\",\"object\":\"hair\",\"where\":\"y < 0 and z < 1.4\",\"delete\":true}"));
+    }
+    let m = s.mesh_mut(name)?;
+    let (lo, hi) = m.bbox().ok_or_else(|| err("E_NO_OP", "reshape: the object has no vertices"))?;
+    let ext = (hi - lo).max(V3::splat(1e-12));
+    let normals = m.vertex_normals();
+    let mut picked = vec![false; m.num_verts()];
+    let mut count = 0usize;
+    let mut moved_max = 0.0f64;
+    let old = m.positions.clone();
+    for (i, p) in old.iter().enumerate() {
+        let n = normals[i];
+        let q = (*p - lo) / ext;
+        let vars = [p.x, p.y, p.z, n.x, n.y, n.z, q.x, q.y, q.z, i as f64];
+        if let Some(w) = &wh {
+            if crate::expr::eval(w, &vars) == 0.0 {
+                continue;
+            }
+        }
+        picked[i] = true;
+        count += 1;
+        if moves {
+            let mut t = V3::new(
+                ex.as_ref().map_or(p.x, |e| crate::expr::eval(e, &vars)),
+                ey.as_ref().map_or(p.y, |e| crate::expr::eval(e, &vars)),
+                ez.as_ref().map_or(p.z, |e| crate::expr::eval(e, &vars)),
+            );
+            if let Some(e) = &push {
+                t += n * crate::expr::eval(e, &vars);
+            }
+            let k = strength.as_ref().map_or(1.0, |e| crate::expr::eval(e, &vars).clamp(0.0, 1.0));
+            let t = *p + (t - *p) * k;
+            if !t.is_finite() {
+                return Err(err("E_PARAM", format!("reshape: the expressions give a non-finite position at vertex {i} ({:.4}, {:.4}, {:.4}); check for division by zero", p.x, p.y, p.z)));
+            }
+            moved_max = moved_max.max((t - *p).length());
+            m.positions[i] = t;
+        }
+    }
+    if count == 0 {
+        m.positions = old;
+        return Err(err("E_NO_OP", format!("reshape: 'where' matches none of the {} vertices; the object spans x {:.3}..{:.3}, y {:.3}..{:.3}, z {:.3}..{:.3}", picked.len(), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z)));
+    }
+    let mut extra = json!({"vertices_matched": count, "vertices_total": picked.len()});
+    if delete {
+        if count == picked.len() {
+            return Err(err("E_PARAM", "reshape: 'where' matches every vertex; use `delete` to remove the whole object"));
+        }
+        let before = m.num_faces();
+        let drop: Vec<bool> = (0..before).map(|f| m.face(f).iter().any(|v| picked[*v as usize])).collect();
+        m.retain_faces(|f| !drop[f]);
+        m.compact();
+        extra["faces_deleted"] = json!(before - m.num_faces());
+        extra["note"] = json!("the object now has an open edge where the faces were; `solidify` gives it thickness, `fill_holes` closes it");
+    } else {
+        extra["largest_move"] = json!((moved_max * 1e5).round() / 1e5);
+    }
+    crate::handlers::done(s, a, name, extra)
 }
