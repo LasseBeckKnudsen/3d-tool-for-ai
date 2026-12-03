@@ -116,13 +116,22 @@ fn optimizers() {
     run(&mut s, json!({"op": "icosphere", "name": "s", "radius": 1, "subdivisions": 4}));
     let before = s.mesh("s").unwrap().num_triangles();
     // Report only: nothing changes.
-    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "apply": "none"}));
+    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25}));
+    assert_eq!(r["applied"], Value::Null);
     assert_eq!(s.mesh("s").unwrap().num_triangles(), before);
+    // The optimized version as a second object: the original is untouched.
+    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "as": "s_low"}));
+    assert_eq!(r["applied_to"], "s_low");
+    assert_eq!(s.mesh("s").unwrap().num_triangles(), before);
+    assert!(s.mesh("s_low").unwrap().num_triangles() <= before / 4 + 8);
+    assert_eq!(fail(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "as": "s_low"})), "E_EXISTS");
+    assert_eq!(fail(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "as": "x", "apply": "none"})), "E_PARAM");
+    run(&mut s, json!({"op": "delete", "object": "s_low"}));
     assert_eq!(r["candidates"].as_array().unwrap().len(), 4);
     assert_eq!(r["best"], "collapse");
     // Apply the best: on target, still a clean solid, close to the original.
     run(&mut s, json!({"op": "checkpoint", "name": "full"}));
-    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25}));
+    let r = run(&mut s, json!({"op": "optimize", "object": "s", "ratio": 0.25, "apply": "best"}));
     assert_eq!(r["applied"], "collapse");
     let after = s.mesh("s").unwrap().num_triangles();
     assert!(after <= before / 4 + 8, "{after}");

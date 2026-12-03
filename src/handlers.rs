@@ -1475,14 +1475,15 @@ static OPS: &[OpDef] = &[
     op!("quads", "edit", h2::op_quads, mutates, "Pair neighbouring triangles into quads where the pair is flat and well shaped. Leftover triangles stay.", [
         OBJ, opt("angle", "number", "25", "Largest angle in degrees between two triangles that may be paired."),
     ], r#"{"op":"quads","object":"scan"}"#),
-    op!("optimize", "edit", h2::op_optimize, reads, "Reduce triangles by trying several methods, measuring each against the original (deviation, volume change, watertightness, issues), and applying the best. Returns the comparison table. With apply \"none\" it only reports.", [
+    op!("optimize", "edit", h2::op_optimize, reads, "Try several ways of reducing triangles and measure each against the original (deviation, volume change, watertightness, issues). By default it changes nothing and returns the comparison table, so you decide whether an optimized version is worth it. Use `apply` to take one, and `as` to get it as a second object next to the untouched original.", [
         OBJ,
         opt("ratio", "number", "0.5", "Fraction of triangles to keep. Give this or target_triangles."),
         opt("target_triangles", "integer", "none", "Triangle count to aim for."),
         opt("methods", "string[]", "all", "Methods to try: collapse, planar, cluster, voxel."),
-        opt("apply", "string", "best", "best: apply the eligible candidate with the least deviation. none: change nothing, just report. Or a method name to apply that one."),
+        opt("apply", "string", "none", "none: change nothing, just report. best: apply the eligible candidate with the least deviation. Or a method name to apply that one. Defaults to best when `as` is given."),
+        opt("as", "string", "none", "Name for a new object that receives the optimized version. The original stays as it is, so both can be rendered, compared and exported."),
         opt("max_deviation_percent", "number", "none", "Reject candidates whose worst deviation exceeds this percentage of the object's size."),
-    ], r#"{"op":"optimize","object":"rock","ratio":0.25}"#),
+    ], r#"{"op":"optimize","object":"rock","ratio":0.25,"as":"rock_low"}"#),
     // ---- verify
     op!("scene", "verify", op_scene, reads, "List every object with its size, position and counts.", [], r#"{"op":"scene"}"#),
     op!("inspect", "verify", op_inspect, reads, "Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. Without an object it reports the whole scene and flags floating objects.", [

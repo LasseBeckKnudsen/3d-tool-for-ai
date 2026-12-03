@@ -170,7 +170,17 @@ pub fn op_optimize(s: &mut Session, a: &Args) -> R {
             return Err(err("E_PARAM", format!("optimize: unknown method '{m}'. Methods: {}", remesh::METHODS.iter().map(|m| m.0).collect::<Vec<_>>().join(", "))));
         }
     }
-    let apply = a.str("apply")?.unwrap_or("best");
+    let copy = a.str("as")?;
+    // The agent decides: with no instruction optimize only reports. Asking for a copy implies the best one.
+    let apply = a.str("apply")?.unwrap_or(if copy.is_some() { "best" } else { "none" });
+    if copy.is_some() && apply == "none" {
+        return Err(err("E_PARAM", "optimize: 'as' names a copy to put the optimized version in, so it cannot be combined with apply \"none\""));
+    }
+    if let Some(c) = copy {
+        if s.scene.index(c).is_some() {
+            return Err(err("E_EXISTS", format!("optimize: an object named '{c}' already exists")).hint("choose another name for 'as', or delete that object first"));
+        }
+    }
     if apply != "best" && apply != "none" && !methods.iter().any(|m| m == apply) {
         return Err(err("E_PARAM", format!("optimize: apply must be \"best\", \"none\" or one of the methods being tried ({})", methods.join(", "))));
     }
@@ -244,15 +254,33 @@ pub fn op_optimize(s: &mut Session, a: &Args) -> R {
     });
     match chosen {
         Some(m) => {
-            let r = s.exec(&json!({"op": "decimate", "object": name, "target_triangles": target, "method": m}))?;
+            let mark = s.mark();
+            let on = match copy {
+                Some(c) => {
+                    s.exec(&json!({"op": "duplicate", "object": name, "name": c}))?;
+                    c
+                }
+                None => name,
+            };
+            let r = match s.exec(&json!({"op": "decimate", "object": on, "target_triangles": target, "method": m})) {
+                Ok(r) => r,
+                Err(e) => {
+                    s.rollback(mark);
+                    return Err(e);
+                }
+            };
             v["applied"] = json!(m);
+            v["applied_to"] = json!(on);
             v["result"] = r["result"].clone();
-            v["note"] = json!("applied as a `decimate` step, so one `undo` takes it back");
+            v["note"] = json!(match copy {
+                Some(c) => format!("'{name}' is untouched; the optimized version is the new object '{c}'. Look at both with `render`, measure them with {{\"op\":\"compare\",\"object\":\"{c}\",\"to\":\"{name}\"}}, then `delete` the one you do not want"),
+                None => "applied as a `decimate` step, so one `undo` takes it back".to_string(),
+            });
         }
         None => {
             v["applied"] = Value::Null;
             v["note"] = json!(if apply == "none" {
-                "nothing was changed. Apply one with {\"op\":\"decimate\",\"object\":...,\"target_triangles\":...,\"method\":...}"
+                "nothing was changed: this is a report for you to decide from. To take one, run optimize again with \"apply\":\"best\" or a method name. Add \"as\":\"<new name>\" to keep the original and get the optimized version as a second object"
             } else {
                 "no candidate met the conditions, so nothing was changed. Raise the target, relax max_deviation_percent, or apply one by name"
             });

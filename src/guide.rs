@@ -461,7 +461,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Rough the form by combining overlapping spheres, capsules and tubes, then fuse them: boolean union, or `remesh` to rebuild everything as one even skin (it also removes hidden interior faces).",
             "Round it with `subdivide` (smooth) or `smooth`; add surface variation with `displace` (same seed gives the same result).",
             "Use `shade` smooth so renders and exports show a continuous surface instead of facets.",
-            "Bring the density down at the end with `optimize`, which tries several methods and reports how far each strays from the original.",
+            "If the density matters, `optimize` at the end tries several methods and reports how far each strays from the original; you choose whether to apply one or keep it as a separate copy.",
         ],
         "from_reference" => &[
             "Measure first: {\"op\":\"reference_info\",\"image\":\"ref.png\"} returns the subject's width-to-height ratio, its width at each height band, symmetry, enclosed openings and main colours. Use those numbers for sizes instead of estimating by eye.",
@@ -481,7 +481,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
         ],
         "game_asset" => &[
             "Decide the triangle budget and record it: {\"op\":\"spec\",\"object\":\"prop\",\"max_triangles\":2000,\"has_uvs\":true}.",
-            "Model normally, then reduce with `optimize` toward the budget. Compare the candidates it reports and keep the one with the lowest deviation that is still closed.",
+            "Model normally, then run `optimize` toward the budget. It only reports: compare the candidates and apply the one with the lowest deviation that is still closed, or save it with `as` to keep the full version too.",
             "Run `shade` smooth with an angle near 30 to 45 so curved parts look round and hard edges stay crisp. This costs no triangles.",
             "Unwrap last, after all topology changes: `unwrap` method \"smart\" for general shapes, \"box\" for blocky ones. Check with {\"op\":\"render\",\"mode\":\"uv\"}: squares should stay square and similar in size.",
             "Export GLB. It is written Y-up with normals and UVs.",
@@ -500,8 +500,10 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Too many small islands: raise the smart `angle`. Stretched checker: lower it, or use another method for that shape.",
         ],
         "optimize" => &[
-            "Take a `checkpoint` first so you can compare and restore.",
-            "{\"op\":\"optimize\",\"object\":\"rock\",\"ratio\":0.25} tries every method, measures each against the original, applies the best and returns the table. Add \"apply\":\"none\" to only see the table, or \"apply\":\"voxel\" to force one.",
+            "Optimizing is your call, not a required step: `optimize` changes nothing unless you tell it to.",
+            "{\"op\":\"optimize\",\"object\":\"rock\",\"ratio\":0.25} tries every method, measures each against the original and returns the table. Decide from the numbers whether the saving is worth the deviation.",
+            "To keep both versions, add \"as\":\"rock_low\": the best candidate becomes a second object and the original is untouched. Render both, `compare` them, export whichever you need and `delete` the other.",
+            "To replace the object in place, add \"apply\":\"best\" or a method name such as \"apply\":\"voxel\". One `undo` takes it back.",
             "Reading the table: max_deviation_percent_of_size under about 0.5 is visually identical at normal viewing distance; watertight should stay true if the original was.",
             "Flat-faced mechanical parts: planar is lossless, so try it first; if it does not reach the target, collapse. Scans and sculpted forms: collapse. Tangled or overlapping geometry: voxel. Distant background objects: cluster.",
             "`quads` pairs triangles back into quads afterwards if the target tool prefers them.",

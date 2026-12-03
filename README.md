@@ -35,7 +35,8 @@ the human layer:
 - **Shading and UVs.** Smooth shading with an angle limit, five UV unwrap methods with
   quality statistics, a checker preview and a layout picture. Both export to GLB and OBJ.
 - **Mesh optimization.** `optimize` tries four reduction methods (collapse, planar,
-  cluster, voxel), measures each against the original and applies the best, or only reports.
+  cluster, voxel) and measures each against the original. It only reports by default, so
+  the agent decides: apply one in place, or keep it as a second object beside the original.
   `remesh`, `quads` and `compare` are available on their own.
 - **Reference images.** `reference_info` reads a picture's silhouette, `trace` turns it
   into a prism or a lathed solid, `carve` builds a solid from front, side and top views,
