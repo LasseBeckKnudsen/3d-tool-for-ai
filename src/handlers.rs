@@ -523,11 +523,18 @@ fn op_join(s: &mut Session, a: &Args) -> R {
     }
     let mut out = Mesh::new();
     let mut color = None;
+    let mut colors: Vec<[f32; 3]> = Vec::new();
     for (i, n) in names.iter().enumerate() {
         if names[..i].contains(n) {
             return Err(err("E_PARAM", format!("join: '{n}' is listed twice")));
         }
         out.append(s.mesh(n)?);
+        if let Some(j) = s.scene.index(n) {
+            let c = s.scene.color_of(j);
+            if !colors.contains(&c) {
+                colors.push(c);
+            }
+        }
         if i == 0 {
             color = s.scene.objects[s.scene.index(n).unwrap()].1.color;
         }
@@ -543,7 +550,11 @@ fn op_join(s: &mut Session, a: &Args) -> R {
     let i = s.scene.index(&name).unwrap();
     s.scene.objects[i].1.shade = shade;
     s.scene.objects[i].1.mat = mat;
-    done(s, a, &name, json!({"note": "shells are combined but not fused; use boolean union to fuse overlapping parts into one solid"}))
+    let mut extra = json!({"note": "shells are combined but not fused; use boolean union to fuse overlapping parts into one solid"});
+    if colors.len() > 1 {
+        extra["warning"] = json!(format!("the joined parts had {} different colours and an object has one colour: everything now has the colour of '{}'. `undo` and keep differently coloured parts as separate objects; `export` with \"merge\": true combines same-coloured objects in the file", colors.len(), names[0]));
+    }
+    done(s, a, &name, extra)
 }
 
 fn op_separate(s: &mut Session, a: &Args) -> R {
@@ -1408,8 +1419,12 @@ fn op_undo(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_reset(s: &mut Session, _a: &Args) -> R {
+    // The budget is a decision about the asset, not part of the geometry: it survives a rebuild.
+    let (b, w) = (s.scene.budget, s.scene.budget_why.take());
     s.scene = Default::default();
-    Ok(json!({"op": "reset", "objects": []}))
+    s.scene.budget = b;
+    s.scene.budget_why = w;
+    Ok(json!({"op": "reset", "objects": [], "budget_kept": b}))
 }
 
 fn op_ops(_s: &mut Session, a: &Args) -> R {

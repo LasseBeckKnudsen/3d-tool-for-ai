@@ -377,7 +377,21 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             let wide = dir.cross(V3::Z);
             let wide = if wide.length() > 0.1 { wide.normalize() } else { hx };
             let lw = if sty { 0.34 } else { 0.2 };
-            leaf_mesh.append(&prim::tube_flat(&path, &[len * 0.07, len * lw, len * lw * 0.8, len * 0.03], if sty { 6 } else { 4 }, false, true, 0.12, Some(wide)));
+            // One creased, single-layer card per leaf (8 triangles, drawn from both sides).
+            let up = wide.cross(dir).normalize_or_zero();
+            let b = leaf_mesh.positions.len() as u32;
+            let (w1, w2) = (len * lw, len * lw * 0.8);
+            for q in [path[0], path[1] + up * w1 * 0.25, path[1] - wide * w1, path[1] + wide * w1, path[2] + up * w2 * 0.25, path[2] - wide * w2, path[2] + wide * w2, path[3]] {
+                leaf_mesh.add_vert(q);
+            }
+            for f in [[0u32, 2, 1], [0, 1, 3]] {
+                leaf_mesh.push_face(&[b + f[0], b + f[1], b + f[2]]);
+            }
+            leaf_mesh.push_face(&[b + 2, b + 5, b + 4, b + 1]);
+            leaf_mesh.push_face(&[b + 1, b + 4, b + 6, b + 3]);
+            for f in [[5u32, 7, 4], [4, 7, 6]] {
+                leaf_mesh.push_face(&[b + f[0], b + f[1], b + f[2]]);
+            }
         }
     }
     let wood_color = a.color("color")?.unwrap_or([0.36, 0.25, 0.16]);
@@ -393,6 +407,9 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     });
     if !leaf_mesh.positions.is_empty() {
         let ln = add_part(s, a, &format!("{name}_leaves"), leaf_mesh, leaf_color, Some(60.0))?;
+        if let Some(i) = s.scene.index(&ln) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
         extra["leaves_object"] = json!(ln);
         extra["leaves"] = json!(leaves);
     }
