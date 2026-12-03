@@ -89,6 +89,57 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     let name = a.str("name")?.unwrap_or("tree").to_string();
     let h = a.pos("height", 4.0)?;
     let mut rng = Rng((a.int_or("seed", 1)? as u64).wrapping_mul(0x9E3779B97F4A7C15) + 0xABCDEF);
+    if a.str("foliage")? == Some("tiers") {
+        // Low-poly conifer: stacked star-shaped cones whose rim points droop, each turned differently, on a short trunk.
+        let tiers = a.int_or("tiers", 4)?.clamp(1, 12) as usize;
+        let pts = a.int_or("points", 7)?.clamp(3, 16) as usize;
+        let width = a.pos("width", h * 0.3)?;
+        let trunk_h = a.num_or("trunk_height", h * 0.14)?.clamp(0.0, h * 0.8);
+        let trunk_r = a.pos("trunk_radius", h * 0.04)?;
+        let droop = a.num_or("droop", 0.25)?.clamp(0.0, 1.0);
+        let notch = a.num_or("notch", 0.3)?.clamp(0.0, 0.8);
+        let mut leaves = Mesh::new();
+        let span = h - trunk_h;
+        let step = span / (tiers as f64 + 0.55);
+        for i in 0..tiers {
+            let f = if tiers == 1 { 0.0 } else { i as f64 / (tiers - 1) as f64 };
+            let r = width * (1.0 - 0.68 * f) * rng.range(0.93, 1.07);
+            let zb = trunk_h + step * i as f64;
+            let zt = if i + 1 == tiers { h } else { zb + step * 1.7 };
+            let turn = rng.range(0.0, 6.283);
+            let b = leaves.positions.len() as u32;
+            leaves.add_vert(V3::new(0.0, 0.0, zt));
+            leaves.add_vert(V3::new(0.0, 0.0, zb + r * 0.12));
+            let n = 2 * pts as u32;
+            for k in 0..n {
+                let ang = turn + k as f64 * std::f64::consts::TAU / n as f64;
+                let tip = k % 2 == 0;
+                let rr = if tip { r * rng.range(0.9, 1.08) } else { r * (1.0 - notch) };
+                let z = if tip { zb - r * droop * rng.range(0.7, 1.2) } else { zb + r * 0.1 };
+                leaves.add_vert(V3::new(rr * ang.cos(), rr * ang.sin(), z));
+            }
+            for k in 0..n {
+                let (p, q) = (b + 2 + k, b + 2 + (k + 1) % n);
+                leaves.push_face(&[b, p, q]);
+                leaves.push_face(&[b + 1, q, p]);
+            }
+        }
+        let mut names = Vec::new();
+        if trunk_h > 0.0 {
+            let mut t = prim::frustum(trunk_r * 1.25, trunk_r, trunk_h + step * 0.3, 5, true);
+            let lo = t.bbox().map_or(0.0, |b| b.0.z);
+            for p in &mut t.positions {
+                p.z -= lo;
+            }
+            names.push(add_part(s, a, &name, t, a.color("color")?.unwrap_or([0.33, 0.22, 0.14]), None)?);
+        }
+        let tris = leaves.num_triangles();
+        let ln = if names.is_empty() { name.clone() } else { format!("{name}_leaves") };
+        names.push(add_part(s, a, &ln, leaves, a.color("leaf_color")?.unwrap_or([0.22, 0.42, 0.2]), None)?);
+        let first = names[0].clone();
+        return done(s, a, &first, json!({"parts": names, "foliage_triangles": tris,
+            "next": "flat shaded on purpose. `tiers`, `points` (star points per tier), `width`, `droop` (how far the rim points hang) and `notch` (how deep the rim is cut between points) set the look; another `seed` turns and varies the tiers. A second green on some faces: `color` with `faces` and `as`"}));
+    }
     // Crown volumes: ellipsoids the branches grow into.
     let mut crowns: Vec<(V3, V3)> = vec![];
     if let Some(v) = a.get("crown") {

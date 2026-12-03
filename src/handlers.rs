@@ -1030,6 +1030,9 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
     if (after - before).abs() <= before.abs() * 1e-9 {
         extra["warning"] = json!("the volume did not change: the tool probably does not overlap the target. Check positions with `measure`");
     }
+    if before > 0.0 && after < before * 0.55 {
+        extra["removed"] = json!(format!("{:.0}% of the volume is gone. If that was not meant, the cutter is much larger than the hole it should make: a cutter that nearly slices the part in two leaves thin bridges, and those show up as self_intersections. Size the cutter to the hole (for a wheel arch: a cylinder as wide as the tyre, not the full car width on both sides at once)", (1.0 - after / before) * 100.0));
+    }
     let (tb, ta) = (s.mesh(name)?.num_triangles(), m.num_triangles());
     if ta > 300 && ta as f64 > tb as f64 * 1.5 {
         extra["triangles"] = json!(format!("{tb} before, {ta} after: the cut edges of curved tools add many small triangles. {{\"op\":\"optimize\",\"object\":\"{name}\",\"ratio\":0.5}} compares ways to take them back (planar is lossless); cutters with fewer segments cost less"));
@@ -1769,7 +1772,12 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7,"subject":"humanoid"}"#),
     op!("tree", "create", crate::procgen::op_tree, creates, "A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs. Branches grow by space colonisation (they compete for the space in the crown, like real trees), their thickness follows the pipe model (a branch is as thick as its children together), leaves are turned by the golden angle. Makes NAME (wood) and NAME_leaves. Bushes, shrubs and bare winter trees too.", [
         opt("style", "string", "realistic", "\"stylised\" for game and concept art: a fat crooked trunk, few thick branches, strong roots, everything fused into one smooth skin, and a small number of big leaves. \"realistic\": slender branching with many small leaves. The style sets the defaults of the parameters below; any of them can still be given."),
-        opt("foliage", "leaves | clumps", "leaves", "\"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
+        opt("tiers", "integer", "4", "With foliage \"tiers\": number of stacked cones."),
+        opt("points", "integer", "7", "With foliage \"tiers\": star points round each tier's rim."),
+        opt("width", "number", "0.3 x height", "With foliage \"tiers\": radius of the lowest tier; the top tier is about a third of it."),
+        opt("droop", "number", "0.25", "With foliage \"tiers\": how far the rim points hang below the tier, as a share of its radius."),
+        opt("notch", "number", "0.3", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
+        opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
         opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
         opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
