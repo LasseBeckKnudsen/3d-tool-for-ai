@@ -37,8 +37,10 @@ USAGE
 OPTIONS
   --project P   Load the scene from P before running and save it afterwards, so
                 separate invocations continue the same model. Created if missing.
-  --dir D       Directory that relative import, export and render paths use.
-                Default: the current directory.
+  --dir D       Folder that every relative path inside an operation is taken
+                from (images, imports, exports, renders). Default: the current
+                directory. It is not the project file's folder: with
+                --project work/m.kiln and no --dir, "refs/a.jpg" is ./refs/a.jpg.
   --pretty      Indent the JSON output.
   --full        Print every operation's full result, however long the batch.
 
@@ -192,12 +194,14 @@ fn shorten(result: &mut Value) {
         let quiet = r.get("hints").and_then(|h| h.as_array()).map_or(true, |h| h.is_empty());
         if changes && quiet && r.get("result").is_some() {
             let b = &r["result"];
-            *r = json!({"op": r["op"], "object": r["object"], "triangles": b["triangles"], "size": b["size"]});
+            let name = r["object"].as_str().or(b["name"].as_str()).unwrap_or("");
+            let size = b["size"].as_array().map(|s| s.iter().map(|x| format!("{}", (x.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0)).collect::<Vec<_>>().join(" x ")).unwrap_or_default();
+            *r = json!(format!("{} {}: {} triangles, size {}", r["op"].as_str().unwrap_or(""), name, b["triangles"], size));
             cut += 1;
         }
     }
     if cut > 0 {
-        result["shortened"] = json!(format!("{cut} results are cut to name, triangles and size; results with hints, checks and renders are complete. Use --full for everything"));
+        result["shortened"] = json!(format!("every operation succeeded (a failure stops the batch and is reported at the top as \"error\"). {cut} results are cut to one line; results with hints, checks and renders are complete. Use --full for everything"));
     }
 }
 

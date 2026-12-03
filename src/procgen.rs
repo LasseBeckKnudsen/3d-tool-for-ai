@@ -1188,3 +1188,83 @@ pub fn op_voxels(s: &mut Session, a: &Args) -> R {
         "note": "x runs across (left to right in every row), y front to back, z up; the base is at z = 0 and the grid is centred on x and y. Smoothing rounds every corner by about half a block: features one block thick shrink, so make thin parts two blocks thick or lower 'smooth'",
     }))
 }
+
+// ------------------------------------------------------------------ rock
+
+/// A chiselled boulder: the hull of scattered points, then flat cuts that leave large planes and hard ridges.
+pub fn op_rock(s: &mut Session, a: &Args) -> R {
+    no_anchor(a)?;
+    let name = a.str("name")?.unwrap_or("rock").to_string();
+    let size = match a.get("size") {
+        Some(v) if v.is_number() => V3::splat(v.as_f64().unwrap_or(1.0)),
+        Some(_) => a.vec3("size")?.unwrap_or(V3::new(1.2, 1.0, 0.8)),
+        None => V3::new(1.2, 1.0, 0.8),
+    };
+    if size.min_element() <= 0.0 {
+        return Err(err("E_PARAM", "rock: 'size' must be positive"));
+    }
+    let mut rng = Rng(a.int_or("seed", 1)? as u64 * 0x9E37_79B9 + 77);
+    let points = a.int_or("points", 26)?.clamp(8, 400) as usize;
+    let cuts = a.int_or("cuts", 7)?.min(60) as usize;
+    let rough = a.num_or("roughness", 0.35)?.clamp(0.0, 0.9);
+    let sink = a.num_or("sink", 0.18)?.clamp(0.0, 0.8);
+    // Points on a lumpy ellipsoid; the hull of them is the raw stone.
+    let pts: Vec<V3> = (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect();
+    let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
+    // Chisel: each cut removes a corner and leaves one large flat face.
+    for _ in 0..cuts {
+        let mut n = rng.unit();
+        n.z = n.z.abs() * 0.8 + 0.05;
+        let n = n.normalize();
+        let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
+        let depth = reach * rng.range(0.72, 0.93);
+        if let Ok(t) = crate::boolean::trim(&m, n * depth, -n) {
+            if t.num_faces() >= 4 {
+                m = t;
+            }
+        }
+    }
+    // Sit it in the ground: cut the underside flat and rest it on z = 0.
+    let (lo, hi) = m.bbox().unwrap_or((V3::ZERO, V3::ZERO));
+    let floor = lo.z + (hi.z - lo.z) * sink;
+    if sink > 0.0 {
+        if let Ok(t) = crate::boolean::trim(&m, V3::new(0.0, 0.0, floor), V3::Z) {
+            if t.num_faces() >= 4 {
+                m = t;
+            }
+        }
+    }
+    let base = m.bbox().map_or(0.0, |b| b.0.z);
+    for p in &mut m.positions {
+        p.z -= base;
+    }
+    let m = crate::ops::merge_coplanar(&m, 0.5);
+    // Moss: the upward faces again, lifted a little, as a separate coloured layer.
+    let moss = a.num_or("moss", 0.0)?.clamp(0.0, 1.0);
+    let mut moss_mesh = Mesh::new();
+    if moss > 0.0 {
+        let lift = size.max_element() * 0.006;
+        for f in 0..m.num_faces() {
+            let n = m.face_normal(f);
+            if n.z > 1.0 - moss * 0.75 {
+                let vs = m.face(f);
+                let c = vs.iter().map(|&v| m.positions[v as usize]).sum::<V3>() / vs.len() as f64;
+                let ids: Vec<u32> = vs.iter().map(|&v| moss_mesh.add_vert(c + (m.positions[v as usize] - c) * 0.86 + n * lift)).collect();
+                moss_mesh.push_face(&ids);
+            }
+        }
+    }
+    let tris = m.num_triangles();
+    let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
+    let made = add_part(s, a, &name, m, color, None)?;
+    let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
+        "next": "another `seed` gives another stone; `cuts` adds planes, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
+    if !moss_mesh.positions.is_empty() {
+        let mn = add_part(s, a, &format!("{name}_moss"), moss_mesh, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]), None)?;
+        if let Some(i) = s.scene.index(&mn) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
+        extra["moss_object"] = json!(mn);
+    }
+    done(s, a, &made, extra)
+}

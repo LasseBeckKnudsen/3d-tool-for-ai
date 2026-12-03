@@ -1155,7 +1155,7 @@ pub fn op_sculpt(s: &mut Session, a: &Args) -> R {
 /// How much of the build so far is untouched basic shapes. Read from the operation log.
 pub fn detail_note(s: &Session) -> Option<Value> {
     const PLAIN: &[&str] = &["box", "sphere", "icosphere", "cylinder", "cone", "capsule", "torus"];
-    const SHAPING: &[&str] = &["prism", "lathe", "tube", "loft", "reshape", "tree", "roof", "facade", "strands", "voxels", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
+    const SHAPING: &[&str] = &["prism", "lathe", "tube", "loft", "reshape", "tree", "roof", "facade", "strands", "voxels", "rock", "trace", "carve", "hull", "mesh", "extrude", "inset", "bevel", "subdivide", "smooth", "displace", "twist", "taper", "bend", "boolean", "trim", "sculpt", "fuse", "remesh", "solidify", "project_texture"];
     fn walk(v: &Value, plain: &mut usize, shaped: &mut usize, sculpt: &mut usize) {
         let Some(op) = v.get("op").and_then(|o| o.as_str()) else { return };
         if op == "reset" {

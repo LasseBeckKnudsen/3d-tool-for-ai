@@ -1565,6 +1565,7 @@ pub static OPS: &[OpDef] = &[
         req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
         opt("height", "number", "1", "Height of the subject in model units."),
         opt("name", "string", "guide", "Name of the guide object. Its files are <name>_start.png and <name>_parts.png."),
+        opt("replace", "boolean", "true", "Accepted for symmetry with other operations: blockout always rebuilds the guide of that name."),
         opt("colors", "integer", "6", "How many colour groups the part map looks for."),
         opt("min_area", "number", "0.012", "Smallest part, as a share of the subject. Smaller specks merge into a neighbour."),
         opt("side", "string", "none", "A second picture from the subject's right side (subject facing left in the picture). With it the guide's depth is real; without it the depth is a guess."),
@@ -1644,6 +1645,16 @@ pub static OPS: &[OpDef] = &[
         opt("door_color", "color", "wood", "Door leaf."),
         opt("shutter_color", "color", "green", "Shutters."),
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
+    op!("rock", "create", crate::procgen::op_rock, creates, "A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.", [
+        opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
+        opt("seed", "integer", "1", "Another seed gives another stone."),
+        opt("cuts", "integer", "7", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull."),
+        opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
+        opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
+        opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
+        opt("moss", "number", "0", "0 to 1: cover the upward faces with a second, thin object NAME_moss."),
+        opt("moss_color", "color", "green", "Colour of the moss."),
+    ], r#"{"op":"rock","name":"boulder","size":[1.4,1.1,0.9],"seed":3,"moss":0.5}"#),
     op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.", [
         req("layers", "string[][]", "Layers of rows of characters. '.' or space is empty, anything else a filled block. View \"top\": layers from the ground up, each a plan from above with the back row first. View \"front\": layers from front to back, each a picture from the front with the top row first."),
         opt("view", "top | front", "top", "How the layers are drawn. \"front\" is usually easier for things with a face or silhouette: draw the front elevation, repeat or vary it going back."),
@@ -2155,7 +2166,7 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             }
         }
         if d.creates {
-            let _ = writeln!(out, "  plus the shared create parameters: name, at, rotate, anchor, color, replace");
+            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism runs from 0 to `height` along its axis; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y");
         }
         let _ = writeln!(out, "  example: {}\n", d.example);
     }

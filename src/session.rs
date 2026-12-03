@@ -120,7 +120,7 @@ pub struct OpDef {
 
 pub const CREATE_PARAMS: &[P] = &[
     opt("name", "string", "auto", "Unique object name. Auto-generated (e.g. box_1) when omitted; the result reports it."),
-    opt("at", "vec3", "[0,0,0]", "Where to put the object (translation applied last)."),
+    opt("at", "vec3", "[0,0,0]", "Where the shape's own origin goes (translation applied last). What that origin is depends on the shape, so use `anchor` \"center\" or \"bottom\" to place by the bounding box."),
     opt("rotate", "vec3", "[0,0,0]", "Rotation in degrees about X, then Y, then Z, applied before placement."),
     opt("anchor", "string", "origin", "origin: keep the shape's native origin. bottom: centre it in X/Y and rest its lowest point on `at`. center: put its bounding-box centre on `at`."),
     opt("color", "color", "auto", "[r,g,b] in 0..1 or \"#rrggbb\". Used in renders and glTF/PLY export."),
@@ -262,7 +262,19 @@ impl Session {
 
     pub fn resolve(&self, path: &str) -> PathBuf {
         let p = PathBuf::from(path);
-        if p.is_absolute() { p } else { self.base_dir.join(p) }
+        let p = if p.is_absolute() { p } else { self.base_dir.join(p) };
+        // Tidy "work/../out/x.png" into "out/x.png" so reported paths read plainly.
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir if out.file_name().map_or(false, |n| n != "..") => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        if out.as_os_str().is_empty() { PathBuf::from(".") } else { out }
     }
 
     pub fn next_render_path(&mut self) -> PathBuf {
@@ -382,6 +394,16 @@ impl Session {
 
     /// Run one operation. Mutating operations are logged and can be undone.
     pub fn exec(&mut self, op: &Value) -> R {
+        let dir = self.base_dir.clone();
+        self.exec_inner(op).map_err(|mut e| {
+            if e.code == "E_IO" && e.hint.is_none() && e.message.contains("cannot read") {
+                e.hint = Some(format!("relative paths are taken from the --dir folder, here '{}' (the current directory when --dir is not given), not from where the project file is. Use a path relative to that folder or an absolute path", dir.display()));
+            }
+            e
+        })
+    }
+
+    fn exec_inner(&mut self, op: &Value) -> R {
         let map = op.as_object().ok_or_else(|| KilnError::new("E_PARAM", "an operation must be a JSON object such as {\"op\": \"box\", \"size\": 1}"))?;
         let name = map.get("op").and_then(|v| v.as_str()).ok_or_else(|| {
             KilnError::new("E_PARAM", "operation is missing the \"op\" field").hint("call `ops` to list available operations")
