@@ -7,16 +7,18 @@ use serde_json::{Value, json};
 
 /// Reference ranges for a finished stylised game asset. They inform the agent's own choice; they are not limits.
 pub const KINDS: &[(&str, u64, u64, &str)] = &[
-    ("prop", 300, 2000, "small item: crate, barrel, lamp, tool, chest"),
-    ("plant", 500, 3000, "bush, flower, fern, small tree"),
-    ("tree", 2000, 8000, "full tree with crown and leaves"),
-    ("creature", 2000, 7000, "animal or monster"),
-    ("character", 3000, 8000, "person with clothes and hair"),
-    ("building", 2000, 7000, "house, tower, shop"),
-    ("vehicle", 3000, 9000, "car, cart, boat"),
+    ("prop", 100, 1500, "small item: crate, barrel, lamp, tool, chest, rock"),
+    ("plant", 150, 2000, "bush, flower, fern, cactus, potted plant"),
+    ("tree", 150, 4000, "low-poly tree a few hundred, cartoon tree one to two thousand, realistic with leaf cards up to four"),
+    ("creature", 1500, 5000, "animal or monster"),
+    ("character", 1200, 6000, "toy or blocky figure at the low end, detailed person with clothes and hair at the high end"),
+    ("building", 500, 5000, "boxy modern block at the low end, timbered house with porch and trim at the high end"),
+    ("small_vehicle", 500, 2000, "rowing boat, cart, bicycle"),
+    ("vehicle", 1500, 6000, "car, truck, ship"),
+    ("weapon", 500, 2500, "rifle, sword, bow held in view"),
 ];
 
-const HOW_TO_CHOOSE: &str = "Choose the number yourself from the task: what the asset is, how large it is on screen, how many copies a scene holds, whether it is a centrepiece or background, how complex its outline is, and anything the brief says about platform or style. Lower end of a range for small, repeated or distant assets; upper end for a centrepiece seen close. The budget is a ceiling, not a target: finishing well under it with the same look is the better result. Then measure against it. Revise it with a reason when the render shows that more triangles clearly improve the look, or that fewer lose nothing.";
+const HOW_TO_CHOOSE: &str = "Choose the number yourself from the task: what the asset is, how large it is on screen, how many copies a scene holds, whether it is a centrepiece or background, how complex its outline is, and anything the brief says about platform or style. Low-poly, cartoon, toy and other simple styles sit at the LOW end of a range, as do small, repeated or distant assets; only a detailed centrepiece seen close reaches the upper end. A skilled artist builds a stylised car in about 2000 triangles and a stylised house in about 1000: count the forms the picture actually shows and budget for those. The budget is a ceiling, not a target: finishing well under it with the same look is the better result. Then measure against it. Revise it with a reason when the render shows that more triangles clearly improve the look, or that fewer lose nothing.";
 
 fn ranges() -> Vec<String> {
     KINDS.iter().map(|r| format!("{}: {} to {} ({})", r.0, r.1, r.2, r.3)).collect()

@@ -418,7 +418,7 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
         Some(_) => a.int_or("max_triangles", 0)? as usize,
         None => (limbs.iter().map(|l| l.path.len()).sum::<usize>() * 220).clamp(1200, 6000),
     };
-    if budget >= 200 && dense > budget {
+    if budget >= 20 && dense > budget {
         m = crate::ops::decimate(&m, budget);
     }
     // Colour per face from the nearest limb, stored in a small palette texture.

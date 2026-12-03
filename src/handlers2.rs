@@ -804,23 +804,91 @@ pub fn op_reference_info(s: &mut Session, a: &Args) -> R {
 
 /// Outline match between objects and a reference image from one view.
 pub fn reference_match(s: &Session, image: &str, names: &[String], view: &str, threshold: f64) -> Result<(Value, render::Image), String> {
+    let v = View::parse(view).ok_or(format!("unknown view '{view}'. Use front, back, left, right, top or bottom"))?;
+    reference_match_view(s, image, names, v, threshold)
+}
+
+fn reference_match_view(s: &Session, image: &str, names: &[String], v: View, threshold: f64) -> Result<(Value, render::Image), String> {
     let pic = read_picture(s, "reference", image).map_err(|e| e.message)?;
     let rmask = imgcmp::mask(&pic, threshold);
-    let v = View::parse(view).ok_or(format!("unknown view '{view}'. Use front, back, left, right, top or bottom"))?;
     let objs = plain_objects(s, names).map_err(|e| e.message)?;
     let (bits, n) = render::silhouette(&objs, v, 640);
     let model = imgcmp::Mask { w: n, h: n, on: bits, method: "render" };
     imgcmp::compare(&pic, &rmask, &model, 10)
 }
 
+/// Find the camera angle from which the model's outline is closest to the picture's.
+fn best_view(s: &Session, image: &str, names: &[String], threshold: f64) -> Result<(View, Vec<Value>), String> {
+    let pic = read_picture(s, "reference", image).map_err(|e| e.message)?;
+    let r = imgcmp::mask(&pic, threshold).crop().ok_or("no subject found in the reference image")?;
+    let objs = plain_objects(s, names).map_err(|e| e.message)?;
+    let r_ar = r.w as f64 / r.h.max(1) as f64;
+    let score = |az: f64, el: f64| -> Option<f64> {
+        let (bits, n) = render::silhouette(&objs, View::Custom { azimuth: az, elevation: el }, 128);
+        let m = imgcmp::Mask { w: n, h: n, on: bits, method: "render" }.crop()?;
+        let m_ar = m.w as f64 / m.h.max(1) as f64;
+        let (mut both, mut any) = (0u32, 0u32);
+        for j in 0..48 {
+            for i in 0..48 {
+                let (u, v) = ((i as f64 + 0.5) / 48.0, (j as f64 + 0.5) / 48.0);
+                let (p, q) = (r.at(u, v), m.at(u, v));
+                both += (p && q) as u32;
+                any += (p || q) as u32;
+            }
+        }
+        // Shape agreement after stretching both to a square, times how close the width-to-height ratios are.
+        Some(both as f64 / any.max(1) as f64 * (m_ar / r_ar).min(r_ar / m_ar))
+    };
+    let mut all: Vec<(f64, f64, f64)> = Vec::new();
+    for el in [0.0, 12.0, 24.0, 36.0] {
+        for k in 0..24 {
+            let az = k as f64 * 15.0 - 180.0;
+            if let Some(sc) = score(az, el) {
+                all.push((sc, az, el));
+            }
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let best = *all.first().ok_or("the model is not visible")?;
+    let top: Vec<Value> = all.iter().take(4).map(|c| json!({"azimuth": c.1, "elevation": c.2, "score": (c.0 * 1000.0).round() / 1000.0})).collect();
+    Ok((View::Custom { azimuth: best.1, elevation: best.2 }, top))
+}
+
 pub fn op_reference(s: &mut Session, a: &Args) -> R {
     let names = object_list(s, a)?;
-    let view = a.str("view")?.unwrap_or("front");
-    let (mut v, img) = reference_match(s, a.str_req("image")?, &names, view, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0)).map_err(|e| err("E_GEOMETRY", format!("reference: {e}")))?;
+    let threshold = a.num_or("threshold", 40.0)?.clamp(1.0, 400.0);
+    let image = a.str_req("image")?;
+    let e = |m: String| err("E_GEOMETRY", format!("reference: {m}"));
+    let mut tried = None;
+    let (view, label) = match a.get("view") {
+        None => (View::Front, json!("front")),
+        Some(v) if v.as_str() == Some("auto") => {
+            let (bv, top) = best_view(s, image, &names, threshold).map_err(e)?;
+            tried = Some(top);
+            let l = match bv {
+                View::Custom { azimuth, elevation } => json!({"azimuth": azimuth, "elevation": elevation}),
+                _ => json!("front"),
+            };
+            (bv, l)
+        }
+        Some(v) if v.is_object() => match v.get("azimuth").and_then(|x| x.as_f64()) {
+            Some(az) => (View::Custom { azimuth: az, elevation: v.get("elevation").and_then(|x| x.as_f64()).unwrap_or(20.0) }, v.clone()),
+            None => return Err(err("E_PARAM", "reference: a custom view needs {\"azimuth\": degrees, \"elevation\": degrees}")),
+        },
+        Some(v) => {
+            let name = v.as_str().unwrap_or("");
+            (View::parse(name).ok_or_else(|| err("E_PARAM", format!("reference: unknown view '{name}'. Use front, back, left, right, top, bottom, \"auto\" or {{\"azimuth\": deg, \"elevation\": deg}}")))?, v.clone())
+        }
+    };
+    let (mut v, img) = reference_match_view(s, image, &names, view, threshold).map_err(e)?;
     let (path, bytes) = write_png(s, a, &img)?;
     v["op"] = json!("reference");
     v["objects"] = json!(names);
-    v["view"] = json!(view);
+    v["view"] = label.clone();
+    if let Some(t) = tried {
+        v["closest_views"] = json!(t);
+        v["use"] = json!(format!("this is the camera angle the picture was most likely drawn from. Render and compare from it: {{\"op\":\"render\",\"views\":[{label}],\"beside\":\"{image}\"}}. A low score at every angle means the proportions are off, not the angle."));
+    }
     v["path"] = json!(path);
     v["bytes"] = json!(bytes);
     v["legend"] = json!("left: the reference with the model's outline in magenta. Right: green where both agree, red where the reference has material the model lacks, blue where the model has extra");

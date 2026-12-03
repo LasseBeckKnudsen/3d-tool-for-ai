@@ -336,7 +336,7 @@ pub fn review(s: &Session) -> Value {
             add(iss.severity, name, format!("{} ({}): {}", iss.code, iss.count, iss.message), iss.fix);
         }
         if rep.components > 1 {
-            add("warning", name, format!("made of {} separate shells that are not fused", rep.components), "boolean union the parts if it should be one solid (needed for 3D printing), or leave it for a game asset");
+            add("info", name, format!("made of {} separate shells that are not fused", rep.components), "fine for a game asset; boolean union the parts only if it must be one solid (3D printing)");
         }
         let Some((lo, hi)) = boxes[i] else {
             add("warning", name, "has no geometry".into(), "delete it");
@@ -356,27 +356,12 @@ pub fn review(s: &Session) -> Value {
         if objs.len() > 1 {
             let pad = V3::splat(d.length() * 1e-6 + 1e-9);
             let mut touching = false;
-            let mut over: Vec<&str> = vec![];
             for (j, b) in boxes.iter().enumerate() {
                 let Some((l2, h2)) = b else { continue };
                 if j == i || !((lo - pad).cmple(*h2).all() && (hi + pad).cmpge(*l2).all()) {
                     continue;
                 }
                 touching = true;
-                let ov = (hi.min(*h2) - lo.max(*l2)).max(V3::ZERO);
-                let vol = ov.x * ov.y * ov.z;
-                let small = (d.x * d.y * d.z).min({
-                    let e = *h2 - *l2;
-                    e.x * e.y * e.z
-                });
-                if j > i && small > 0.0 && vol / small > 0.02 {
-                    over.push(objs[j].0.as_str());
-                }
-            }
-            // One line per object, however many neighbours it overlaps: layered parts are normal.
-            if !over.is_empty() {
-                let list = if over.len() > 4 { format!("{} and {} more", over[..4].join("', '"), over.len() - 4) } else { over.join("', '") };
-                add("info", name, format!("overlaps '{list}' but they are separate objects"), "boolean union fuses them into one solid; if they are separate parts (clothing on a body, trim on a wall), leave them");
             }
             if !touching {
                 add("warning", name, "floats apart from every other object".into(), "attach it with `align` (e.g. z \"outside_max\" on the object it sits on) or check positions with `measure`");
@@ -386,7 +371,7 @@ pub fn review(s: &Session) -> Value {
             let b = Bvh::build(m);
             if let Some((t, f, at)) = bvh::min_thickness(m, &b, 6000) {
                 if t < d.length() * 0.004 {
-                    add("warning", name, format!("has a very thin wall: {:.5} at face {f} near {}", t, v3json(at)), "thicken it (solidify with more thickness, or move the faces apart); thin walls break in printing and z-fight in renders");
+                    add("info", name, format!("has a very thin wall: {:.5} at face {f} near {}", t, v3json(at)), "fine for a game asset if it renders cleanly; for printing thicken it (solidify, or move the faces apart)");
                 }
             }
         }
@@ -415,6 +400,29 @@ pub fn review(s: &Session) -> Value {
         Some(b) if total_tris as u64 > b => add("warning", "", format!("the model has {total_tris} triangles, over the budget of {b} you set"), "{\"op\":\"budget\"} lists where they go; rebuild the heavy parts lighter or use \"fit\": true. Raise the budget only if a render shows the extra triangles clearly improve the look, and give the reason"),
         None if total_tris > 3000 => add("info", "", format!("the model has {total_tris} triangles and no budget"), "decide what is fair for this asset and set it with {\"op\":\"budget\",\"triangles\":N,\"why\":...}: for a game, triangles that do not change the picture are a loss"),
         _ => {}
+    }
+    // Built in the picture plane: the whole model shallow, or many thin parts all facing the same way.
+    if let Some((lo, hi)) = scene {
+        let d = hi - lo;
+        let face = d.x.max(d.z);
+        if objs.len() >= 4 && face > 0.0 && d.y < face * 0.22 {
+            add("info", "", format!("the whole model is only {:.2} deep (y) against {:.2} wide and {:.2} tall", d.y, d.x, d.z), "right for a flat subject (a rifle, a sign, a door). Otherwise it was built in the picture plane: render \"views\":[\"side\",\"top\"] and give the parts depth, spread them front to back, or turn some toward the sides");
+        }
+        let mut thin = [0usize; 3];
+        for b in boxes.iter().flatten() {
+            let e = b.1 - b.0;
+            let (mx, mn) = (e.max_element(), e.min_element());
+            let mid = e.x + e.y + e.z - mx - mn;
+            if mx > face * 0.08 && mn < mid * 0.2 {
+                thin[if e.x == mn { 0 } else if e.y == mn { 1 } else { 2 }] += 1;
+            }
+        }
+        let all: usize = thin.iter().sum();
+        for (ax, n) in thin.iter().enumerate() {
+            if *n >= 4 && *n * 10 >= all * 8 && ax != 2 {
+                add("warning", "", format!("{n} flat parts all lie in the same plane (thin along {}), like cards facing the camera", ["x", "y"][ax]), "from the side they vanish. If they are leaves, petals, fronds, fins, branches or hair, turn each a different way round the vertical axis (`transform` rotate about z by different angles, or `radial_array`) and tilt them; check with \"views\":[\"top\"]. Ignore this for panels that belong on one wall");
+            }
+        }
     }
     let with_uv = objs.iter().filter(|(_, o)| o.mesh.has_uvs()).count();
     if with_uv > 0 && with_uv < objs.len() {
@@ -536,7 +544,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
         ],
         "building" => &[
             "Method: crisp solids, real wall thickness, openings that are cut rather than painted, structure that is expressed, and repeated pieces that are each slightly different. Never one box with a wedge on top and flat rectangles for windows.",
-            "1. Read the picture: {\"op\":\"blockout\",\"image\":...,\"height\":H,\"subject\":\"building\"} for proportions, colours and the part list. References are usually three-quarter views, so take sizes from it, not its body. Decide the footprint, wall height, roof pitch and overhang as numbers before building.",
+            "1. Read the picture yourself and write the numbers down before building: footprint width and depth, wall height, roof pitch and overhang, each wing or annex with its own size and where it attaches, and how wide the main block is against how tall (an office block that is drawn as a cube must not come out as a tower). Buildings are boxes by nature: a rectilinear modern building made of boxes with a few insets is finished form, not a blockout. Wood siding, brick courses and roof seams are colour or a handful of thin strips, never one box per board. A window in a gable is cut with `boolean` after the wall is built (facade `openings` cover the rectangular part of the wall).",
             "2. Fast path for the shell: one {\"op\":\"facade\"} per wall and one {\"op\":\"roof\"}. facade splits a wall into floors and bays and gives every bay a window cut through the wall with frame, sill, lintel, glazing bars and recessed glass, plus a door where you say; `gable` adds the triangular top, `arch` and `door_arch` give arched heads (1 is a half circle), `skip` leaves positions blank, `shutters` and `lit` do what they say. Front wall at \"at\":[0,-D/2,0]; back wall \"rotate\":[0,0,180],\"at\":[0,D/2,0]; side walls \"rotate\":[0,0,270],\"at\":[-W/2,0,0] and \"rotate\":[0,0,90],\"at\":[W/2,0,0] with \"between\": the wall thickness. Then {\"op\":\"roof\",\"width\":W,\"depth\":D,\"type\":...,\"pitch\":P,\"overhang\":..,\"tiles\":8,\"at\":[0,0,wall_height]} lays separate shingles in three tones; for a stylised, old or fairy-tale building add \"sag\" (the ridge dips) and \"sweep\" (the eaves kick up so the slope curves) and use fewer, bigger tiles (6 to 8 courses). That is a complete, hollow, correctly proportioned house in five calls: spend the remaining effort on steps 5 to 9, which are what make it this particular building.",
             "2b. By hand, for wall shapes facade cannot make: each wall shape as a `prism` of its outline (a gable end is ONE five-point prism), or the whole shell as a prism of the footprint `solidify`d to wall thickness. Give walls thickness (0.15 to 0.3 for a house). Stone or timber bases, plinths and upper storeys that jut out are their own slightly larger solids.",
             "3. Openings: make a cutter the shape of the opening (a box, or a `prism` with an arched top) and cut right through the wall with boolean difference and \"keep_tools\": true so the same cutter can be moved to the next opening. Then fill each opening: a frame (a `tube` with flat 1 and few segments along the opening's outline, or four bevelled boxes), a sill that sticks out, mullions as thin boxes, glass set BACK from the wall face as a pane with `material` (emission for lit windows, opacity for glass), shutters or a plank door with its own frame, hinges and handle. The depth of the reveal is what makes a wall read as thick.",
@@ -567,15 +575,16 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "`inset` + `extrude`: panels, recesses, frames, door lines, trim on a flat face.",
             "`array`, `radial_array`, `repeat`, `scatter`: repetition. `array` for rows (tiles, planks, fence posts), `radial_array` round an axis (spokes, petals, columns), `repeat` when each copy needs arithmetic, `scatter` for irregular cover on a surface (leaves, stones, moss, rivets).",
             "`displace`: overall roughness (bark, stone, soil, thatch). `solidify`: thickness for sheets and shells (cloth, walls from a footprint, leaves). `subdivide`: more vertices before reshape, sculpt or displace. `decimate` and `optimize`: fewer triangles at the end.",
-            "`blockout`, `trace`, `segment`, `reference`, `project_texture`: reading a picture. Always start a picture job with `blockout`.",
+            "`blockout`, `trace`, `segment`, `reference`, `project_texture`: reading a picture. `blockout` is for straight front views of characters and creatures only; `reference` with \"view\":\"auto\" finds the picture's camera angle for any subject and shows where the outline differs.",
         ],
         "vehicle" => &[
-            "Method: outlines and cuts, not skins. Rounded bodywork is a `loft` along the length (axis y): six to ten sections from nose to tail, each with its width, height, centre height (`offset`) and `square` 0.5 to 0.8, so bonnet, cabin and boot are one flowing surface. Boxy or flat-sided bodies are a `prism` of the side outline (trace the outline from a side picture with `trace` mode prism when there is one), narrowed toward the roof with `taper`, with edges softened by `bevel` (segments 2). For soft, toy-like bodywork `fuse` the body with its fenders at a small `blend` and check the preview.",
-            "Reference pictures are usually three-quarter views: `blockout` gives sizes and colours only there. Do not build on its body; take proportions from the part list and `reference_info`.",
-            "Cabin and windows: cut the cabin out with boolean difference, then cut window openings right through and put thin glass panes in them with `material` opacity. Seats, dashboard and steering wheel inside make the model read as real.",
-            "Wheels: one wheel made well, then `duplicate` and `mirror`: a `lathe` tyre profile with a rounded shoulder, tread blocks by `radial_array`, a hub with inset spokes or bolt holes. Wheel arches are boolean cuts in the body with a `torus`-section flare.",
-            "Panels and trim: `inset` then `extrude` for door lines, bonnet seams and grilles; bumpers, mirrors, lamps, handles, racks and exhausts are separate small parts built with `tube`, `lathe` and bevelled boxes. Lamps get `material` emission.",
-            "Check from the same angle as the reference: {\"op\":\"render\",\"views\":[{\"azimuth\":..,\"elevation\":..}],\"beside\":...}.",
+            "1. Proportions in numbers before any geometry, read from the picture: overall length, width and height; wheel diameter; where the front and rear wheels sit along the length; where the cabin starts and ends and how tall it is over the body; ground clearance. A real car is about 0.40 wide and 0.32 tall per unit of length with wheels 0.15 of the length. A cartoon, toy or chunky car is SHORTER and TALLER than that: often 0.5 wide and 0.45 to 0.55 tall per length, wheels 0.22 to 0.28 of the length, cabin half of the height. Models that come out too long, low and thin are the most common fault: after the body exists, compare with {\"op\":\"reference\",\"image\":...,\"view\":\"auto\"} and fix the ratios before adding parts.",
+            "2. Body: never a flat-sided slab. Rounded bodywork is a `loft` along the length (axis y): six to ten sections from nose to tail, each with its width, height, centre height (`offset`) and `square` 0.5 to 0.8, so bonnet, cabin and boot are one flowing surface; `segments` 12 to 16 is enough. Seen from the front the sides bulge: widest at the waist line, narrower at the sill and clearly narrower at the roof (the cabin is 0.75 to 0.85 of the body width). A boxy body may be a `prism` of the side outline, but then narrow it toward the roof with `taper` and soften its long edges with `bevel` (segments 1). Fenders are bulges over the wheels, not flat cut-outs: a squashed `sphere` or short `loft` over each wheel that overlaps the body, or `fuse` body and fenders at a small `blend` for a soft toy look (check the preview).",
+            "3. Cabin and windows: glass on ALL sides the cabin has, not only the side facing the picture: windscreen, rear window, both sides. Simple style: dark or tinted panes laid a little into the cabin surface. Detailed style: cut the openings with boolean difference and put thin panes with `material` opacity in them; then seats and a steering wheel pay off.",
+            "4. Wheels: one wheel, then `duplicate` and `mirror`. A `lathe` tyre profile with a rounded shoulder at 12 to 16 segments and a hub disc; 100 to 200 triangles per wheel. Tread blocks, spokes and bolt holes only when the picture shows them large: they are the first place a car wastes triangles. Wheels sit partly inside the body under the fender bulge; arches are boolean cuts only when the style is crisp.",
+            "5. Trim: bumpers, lamps, grille, mirrors, handles as few, bold parts sized as in the picture (cartoon styles have big lamps and thick bumpers). Lamps get `material` emission. Door lines are colour or one `inset`, not modelled gaps.",
+            "6. Budget: a stylised car reads fully at 1500 to 2500 triangles: body 400 to 700, wheels 500 to 800 together, the rest trim. Check from the picture's angle AND from the front, side and top: {\"op\":\"render\",\"views\":[\"front\",\"side\",\"top\"]}.",
+            "Boats: the hull is a `loft` from bow to stern with pointed bow sections and a flat or rounded transom, hollowed with boolean difference of a smaller copy (or `solidify` an open loft); add thwarts (seats), gunwale rim as a `tube` along the top edge, keel. Width about a third of the length for a rowing boat.",
         ],
         "environment" => &[
             "Buildings: follow {\"op\":\"guide\",\"topic\":\"building\"}, the full step by step. The points below are the short version and also cover street furniture, interiors and dungeons.",
@@ -612,7 +621,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "It has a body, limbs or branches (people, animals, trees, coral, hands, handles that grow out of a body): `skin`. Describe it as a skeleton: paths with a radius at each point. A single point is a ball, two points a tapered capsule, `depth` flattens it front to back. Everything blends into one surface (implicit surface with smooth blending). Add limbs with \"carve\": true to hollow, dent or open it: eye sockets, mouths, nostrils, a bowl, the inside of a shell.",
             "It is one mass whose cross-section changes along an axis (torso, fish, boot, bottle, car body, hull, loaf, leaf-shaped things): `loft`. Six to ten sections, each with width, depth, centre and squareness.",
             "It is turned or round about an axis (gourd, mushroom, vase, bell, acorn): `lathe` of the profile, then break the symmetry with `reshape`, `bend` or `sculpt`.",
-            "You have a picture of it: `blockout` first; `trace` mode inflate turns any outline or colour region into a pillow-like solid with the exact silhouette (hair masses, leaves, clouds, cartoon bodies).",
+            "You have a straight-on picture of it: `trace` mode inflate turns any outline or colour region into a pillow-like solid with the exact silhouette (hair masses, leaves, clouds, cartoon bodies).",
             "It is a lump with no clear structure (rocks, clouds, dough, bushes, piles): several overlapping `icosphere`s of different sizes, then `fuse` (look at the preview) or `remesh`, then `displace`.",
             "It is many similar thin things on a surface (hair, fur, grass, feathers, spines): `strands`. A single lock, leaf or petal: `tube` with `flat`.",
             "It is a hard shape that should feel soft or worn (cushion, soap, pebble, toy car): build it crisp, then `subdivide` with smooth (Catmull-Clark rounding) or `bevel` with segments 3, or `remesh` and `smooth`.",
@@ -624,7 +633,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "If the density matters, `optimize` at the end tries several methods and reports how far each strays from the original; you choose whether to apply one or keep it as a separate copy.",
         ],
         "from_reference" => &[
-            "Always begin with {\"op\":\"blockout\",\"image\":\"ref.png\",\"height\":1.7}: one call gives a plain outline guide shape, the part map with sizes and colours, and a render beside the reference. Add \"side\": <picture from the right> when you have one, so the depth is real instead of guessed. The steps below are what it is made of and how to go further.",
+            "A straight front view of a character or creature: begin with {\"op\":\"blockout\",\"image\":\"ref.png\",\"height\":1.7}; add \"side\": <picture from the right> when you have one, so the depth is real instead of guessed. Any other subject, and any picture drawn at an angle: do not use blockout; write a proportion sheet from the picture and build the parts directly. Either way, find the picture's camera angle once the main shapes exist: {\"op\":\"reference\",\"image\":\"ref.png\",\"view\":\"auto\"} tries 96 angles, names the closest and shows where the outline differs; render from that angle with \"beside\" from then on.",
             "Organic subject (character, creature, plant) from one front picture: {\"op\":\"trace\",\"image\":\"ref.png\",\"mode\":\"inflate\",\"height\":1.7,\"name\":\"body\"} puffs the outline into a rounded solid whose front outline matches the picture exactly. Then {\"op\":\"project_texture\",\"object\":\"body\",\"image\":\"ref.png\"} paints the picture onto it. That gives a recognisable base in two operations; spend the rest of the effort on depth: scale thickness along Y, add or replace parts that stick out (nose, hair, feet, hands, a snout), and check from the side.",
             "See what parts the picture has: {\"op\":\"segment\",\"image\":\"ref.png\",\"height\":1.7} lists its colour areas with colour, position and size in model units and writes a numbered map. Build chosen areas as their own inflated part with `trace` \"region\": [ids], or all of them with \"parts\": true, then layer them (move a belt or boots slightly forward, scale them thicker).",
             "A projected picture is right from the front only: the back shows it mirrored and the rim shows streaks. For parts seen from all sides (hair, a hat, a backpack) model them separately with plain colours, or project a second picture from that side.",

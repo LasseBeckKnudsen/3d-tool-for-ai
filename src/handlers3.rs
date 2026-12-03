@@ -912,7 +912,8 @@ pub fn op_repeat(s: &mut Session, a: &Args) -> R {
                 Err(e) => {
                     s.rollback(mark);
                     let mut out = err("E_REPEAT", format!("repeat failed at pass {i}, operation {k}: {}", e.message));
-                    out.hint = Some(format!("{}nothing was applied", e.hint.map(|h| format!("{h}. ")).unwrap_or_default()));
+                    let naming = if e.code == "E_EXISTS" { "every pass must make differently named objects: put the counter in the name as \"post_${i}\" (dollar sign and braces), not \"post_{i}\". " } else { "" };
+                    out.hint = Some(format!("{naming}{}nothing was applied", e.hint.map(|h| format!("{h}. ")).unwrap_or_default()));
                     return Err(out);
                 }
             }
@@ -1344,7 +1345,7 @@ pub fn op_fuse(s: &mut Session, a: &Args) -> R {
         None => (source_tris * 3 / 2).clamp(1200, 6000),
     };
     let dense = m.num_triangles();
-    if budget >= 200 && dense > budget {
+    if budget >= 20 && dense > budget {
         m = crate::ops::decimate(&m, budget);
     }
     // Colours: each face takes the colour of the part it lies on, stored in a small palette texture.

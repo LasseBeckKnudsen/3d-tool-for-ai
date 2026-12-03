@@ -51,16 +51,24 @@ pub(crate) fn create(s: &mut Session, a: &Args, prefix: &str, mut mesh: Mesh) ->
     }
     match a.str("anchor")? {
         None | Some("origin") => {}
-        Some(mode @ ("bottom" | "center")) => {
+        Some(mode @ ("bottom" | "center" | "top" | "left" | "right" | "front" | "back")) => {
             if let Some((lo, hi)) = mesh.bbox() {
                 let c = (lo + hi) * 0.5;
-                let shift = if mode == "bottom" { V3::new(c.x, c.y, lo.z) } else { c };
+                let shift = match mode {
+                    "bottom" => V3::new(c.x, c.y, lo.z),
+                    "top" => V3::new(c.x, c.y, hi.z),
+                    "left" => V3::new(lo.x, c.y, c.z),
+                    "right" => V3::new(hi.x, c.y, c.z),
+                    "front" => V3::new(c.x, lo.y, c.z),
+                    "back" => V3::new(c.x, hi.y, c.z),
+                    _ => c,
+                };
                 for p in &mut mesh.positions {
                     *p -= shift;
                 }
             }
         }
-        Some(o) => return Err(err("E_PARAM", format!("{}: anchor must be \"origin\", \"bottom\" or \"center\", got \"{o}\"", a.op))),
+        Some(o) => return Err(err("E_PARAM", format!("{}: anchor must be \"origin\", \"center\", \"bottom\", \"top\", \"left\", \"right\", \"front\" or \"back\", got \"{o}\"", a.op))),
     }
     if let Some(t) = a.vec3("at")? {
         for p in &mut mesh.positions {
@@ -344,7 +352,20 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
         return Err(err("E_PARAM", "tube: 'flat' is thickness divided by width, from 0.02 to 1 (1 is round)"));
     }
     let wide = a.vec3("wide")?;
-    create(s, a, "tube", prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide))
+    // A bend tighter than the tube is thick folds the inside of the bend through itself.
+    let mut tight = 0;
+    for i in 1..path.len().saturating_sub(1) {
+        let (u, w) = (path[i] - path[i - 1], path[i + 1] - path[i]);
+        let ang = u.angle_between(w);
+        if ang > 0.35 && u.length().min(w.length()) / (2.0 * (ang * 0.5).tan()) < radii[i] * 0.9 {
+            tight += 1;
+        }
+    }
+    let mut v = create(s, a, "tube", prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide))?;
+    if tight > 0 {
+        v["warning"] = json!(format!("the path bends tighter than the tube is thick at {tight} point(s), so the inside of the bend folds through itself. Spread the bend over more path points (a quarter turn needs 3 or 4), move the points further apart, or add \"smooth\": 2"));
+    }
+    Ok(v)
 }
 fn op_mesh(s: &mut Session, a: &Args) -> R {
     let verts = points3(a, "vertices")?;
@@ -504,7 +525,7 @@ fn op_duplicate(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_delete(s: &mut Session, a: &Args) -> R {
-    let names = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).ok_or_else(|| err("E_MISSING_PARAM", "delete: give 'object' or 'objects'"))?;
+    let names = group_names(s, a)?;
     for n in &names {
         s.remove(n)?;
     }
@@ -1574,7 +1595,7 @@ pub static OPS: &[OpDef] = &[
         opt("name", "string", "auto", "Name of the result."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
     ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
-    op!("blockout", "create", h3::op_blockout, reads, "START HERE when there is a reference picture. One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
+    op!("blockout", "create", h3::op_blockout, reads, "For a straight front view of a character or creature (not for buildings, vehicles, props, plants or pictures drawn at an angle: build those directly from a proportion sheet). One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
         req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
         opt("height", "number", "1", "Height of the subject in model units."),
         opt("name", "string", "guide", "Name of the guide object. Its files are <name>_start.png and <name>_parts.png."),
@@ -1663,6 +1684,7 @@ pub static OPS: &[OpDef] = &[
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
         opt("cuts", "integer", "7", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull."),
+        opt("cracks", "integer", "2", "V-shaped notches and splits cut into the stone so it is not a convex gem: 0 for a smooth pebble, 4 to 6 for a craggy, broken stone."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
@@ -1720,7 +1742,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("colors", "boolean", "on when limbs have colours", "Flat colours on the skin, from each limb's `color`, or with `image` (off by default there) from the picture's colour areas."),
-        opt("max_triangles", "integer", "220 per limb point, 1200 to 6000", "Triangle budget; the skin is reduced to it. 0 keeps the full voxel density."),
+        opt("max_triangles", "integer", "220 per limb point, between 1200 and 6000", "Triangle budget, any number from 20 up; the skin is reduced to it. 0 keeps the full voxel density."),
         opt("threshold", "number", "80", "With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects."),
     ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
@@ -1735,7 +1757,7 @@ pub static OPS: &[OpDef] = &[
     // ---- object
     op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
         opt("object", "string", "none", "One object."),
-        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff."),
+        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff, and [\"*\"] is every object in the scene (to centre or scale a whole model)."),
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
@@ -1980,7 +2002,7 @@ pub static OPS: &[OpDef] = &[
     op!("budget", "verify", crate::budget::op_budget, mutates, "Record the triangle budget you judge fair for this model, then measure against it: each object's share of the triangles next to its share of the visible surface. You choose the number from the task (what the asset is, size on screen, copies per scene, outline complexity, the brief); with no budget set it returns typical ranges as a reference. Every batch then reports the total against it. Revise it with a reason when a render justifies it. `fit` reduces the parts that are heavy for their size.", [
         opt("triangles", "integer", "none", "Your budget for the whole model."),
         opt("why", "string", "none", "One line on how you arrived at it. Kept with the project and shown with the cost table."),
-        opt("kind", "string", "none", "Look up the typical range for prop, plant, tree, creature, character, building or vehicle. Does not set anything."),
+        opt("kind", "string", "none", "Look up the typical range for prop, plant, tree, creature, character, building, small_vehicle, vehicle or weapon. Does not set anything."),
         opt("fit", "boolean", "false", "Reduce the objects that have more triangles than their part of the picture until the model fits: flat faces are merged first, then edges collapsed, at most two thirds off an object per pass. Objects with texture coordinates are left alone. Can be undone."),
         opt("clear", "boolean", "false", "Remove the budget."),
     ], r#"{"op":"budget","triangles":1500,"why":"small prop, many per scene"}"#),
@@ -2052,10 +2074,10 @@ pub static OPS: &[OpDef] = &[
         opt("threshold", "number", "40", "Background separation (0 to 441); ignored when the image has transparency."),
     ], r#"{"op":"reference_info","image":"vase.png"}"#),
     op!("reference", "verify", h2::op_reference, reads, "Compare the model's outline with a reference image from one view. Returns a match score, where the model is too wide, narrow or offset at each height, and an overlay picture.", [
-        req("image", "string", "PNG or JPEG, subject on a plain or transparent background, seen straight on."),
+        req("image", "string", "PNG or JPEG, subject on a plain or transparent background."),
         opt("object", "string", "all", "One object."),
         opt("objects", "string[]", "all", "Several objects, compared together."),
-        opt("view", "string", "front", "Which side of the model the image shows: front, back, left, right, top or bottom."),
+        opt("view", "string|object", "front", "Which side of the model the image shows: front, back, left, right, top, bottom, a camera angle {\"azimuth\": deg, \"elevation\": deg}, or \"auto\": try 96 camera angles and use the one whose outline is closest to the picture. Use \"auto\" for pictures drawn at a three-quarter angle; the result names the angle so `render` can use it."),
         opt("threshold", "number", "40", "Background separation (0 to 441); ignored when the image has transparency."),
         opt("path", "string", "auto", "Output PNG path for the overlay."),
     ], r#"{"op":"reference","image":"vase.png","object":"vase","view":"front"}"#),
@@ -2181,7 +2203,7 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             }
         }
         if d.creates {
-            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism runs from 0 to `height` along its axis; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y");
+            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism runs from 0 to `height` along its axis; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
         }
         let _ = writeln!(out, "  example: {}\n", d.example);
     }
@@ -2217,4 +2239,4 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
 }
 
 pub const START: &str = "HOW TO START\n  These models are for games: decide a fair triangle budget for the asset and record it with {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"}, then measure against it. Extra triangles must show clearly in the render, or they are a loss.\n  FIRST decide what kind of subject it is, because the start differs:\n  - A character or creature seen from the front: start with {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a base body from the picture's skeleton (editable limbs) and lists the parts with sizes. Correct its depth, then build on it.\n  - Anything else (building, vehicle, weapon, prop, toy, plant, rock) or any picture at a three-quarter angle: do NOT use blockout. Read the proportions off the picture yourself, write the main parts down with their sizes, and build them directly: side or front outlines as `prism` (axis x or y), round parts as `lathe`, the subject's generator where one fits. `segment` lists a picture's colour regions with pixel boxes if you want measurements.\n  Match the picture's STYLE: faceted low-poly stays faceted (few sides, flat shading, raw `mesh` or `hull`), a toy stays crisp and hard, a cartoon stays chunky. Soft tools (skin, fuse, strands, sculpt) are for soft subjects only.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
-pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";
+pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Camera angles: azimuth 0 is that front view, and a positive azimuth moves the camera toward +X (azimuth 90 looks at the right side from +X, 180 is the back, -90 the left side); elevation raises the camera. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. `export` writes GLB Y-up, as that format requires, with no action needed: keep modelling Z-up. Wherever an operation takes `objects`, a name ending in * matches every object starting that way and [\"*\"] is all objects. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

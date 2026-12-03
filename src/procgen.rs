@@ -1241,6 +1241,31 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
             }
         }
     }
+    // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
+    let cracks = a.int_or("cracks", 2)?.clamp(0, 12) as usize;
+    let big = size.max_element();
+    for _ in 0..cracks {
+        let mut n = rng.unit();
+        n.z = n.z.abs() * 0.7;
+        let n = n.normalize();
+        let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
+        let side = if n.z.abs() > 0.9 { V3::X } else { V3::Z };
+        let (u, v) = (n.cross(side).normalize(), n.cross(n.cross(side)).normalize());
+        let ang = rng.range(0.0, std::f64::consts::PI);
+        let t = u * ang.cos() + v * ang.sin();
+        let w = n.cross(t).normalize();
+        let (len, wid, depth) = (big * rng.range(0.45, 0.9), big * rng.range(0.07, 0.14), reach * rng.range(0.25, 0.5));
+        let p = n * reach + t * big * rng.range(-0.15, 0.15);
+        let out = n * reach * 0.4;
+        let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.3, p - n * depth - t * len * 0.3];
+        if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
+            if let Ok(c) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
+                if c.num_faces() >= 4 {
+                    m = c;
+                }
+            }
+        }
+    }
     // Sit it in the ground: cut the underside flat and rest it on z = 0.
     let (lo, hi) = m.bbox().unwrap_or((V3::ZERO, V3::ZERO));
     let floor = lo.z + (hi.z - lo.z) * sink;
@@ -1275,7 +1300,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
-        "next": "another `seed` gives another stone; `cuts` adds planes, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
+        "next": "another `seed` gives another stone; `cuts` adds planes, `cracks` adds V-shaped notches and splits (0 for a smooth pebble, 4 to 6 for a broken, craggy stone), `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
     if !moss_mesh.positions.is_empty() {
         let mn = add_part(s, a, &format!("{name}_moss"), moss_mesh, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]), None)?;
         if let Some(i) = s.scene.index(&mn) {

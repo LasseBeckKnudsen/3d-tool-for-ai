@@ -122,7 +122,7 @@ pub const CREATE_PARAMS: &[P] = &[
     opt("name", "string", "auto", "Unique object name. Auto-generated (e.g. box_1) when omitted; the result reports it."),
     opt("at", "vec3", "[0,0,0]", "Where the shape's own origin goes (translation applied last). What that origin is depends on the shape, so use `anchor` \"center\" or \"bottom\" to place by the bounding box."),
     opt("rotate", "vec3", "[0,0,0]", "Rotation in degrees about X, then Y, then Z, applied before placement."),
-    opt("anchor", "string", "origin", "origin: keep the shape's native origin. bottom: centre it in X/Y and rest its lowest point on `at`. center: put its bounding-box centre on `at`."),
+    opt("anchor", "string", "origin", "origin: keep the shape's native origin. bottom: centre it in X/Y and rest its lowest point on `at`. center: put its bounding-box centre on `at`. top, left, right, front, back: put the middle of that side on `at`."),
     opt("color", "color", "auto", "[r,g,b] in 0..1 or \"#rrggbb\". Used in renders and glTF/PLY export."),
     opt("replace", "boolean", "false", "Overwrite an existing object of the same name instead of failing."),
 ];
