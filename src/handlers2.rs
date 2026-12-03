@@ -801,6 +801,10 @@ pub fn op_reference_info(s: &mut Session, a: &Args) -> R {
     let mask = imgcmp::mask(&pic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
     let mut v = imgcmp::describe(&pic, &mask, a.int_or("bands", 10)?.clamp(2, 40) as usize).map_err(|e| err("E_GEOMETRY", format!("reference_info: {e}")))?;
     v["op"] = json!("reference_info");
+    let cut = mask.cut_edges();
+    if !cut.is_empty() {
+        v["cut_off"] = json!(format!("the subject runs into the {} edge of the picture, so it is probably cut off there: the true outline is longer on that side, and proportions and match scores from this picture are skewed by the missing part", cut.join(" and ")));
+    }
     v["next"] = json!("`trace` turns this outline into a starting shape; `reference` compares a model against it");
     Ok(v)
 }
@@ -886,6 +890,13 @@ pub fn op_reference(s: &mut Session, a: &Args) -> R {
     let (mut v, img) = reference_match_view(s, image, &names, view, threshold).map_err(e)?;
     let (path, bytes) = write_png(s, a, &img)?;
     v["op"] = json!("reference");
+    if let Ok(pic) = read_picture(s, a.op, a.str_req("image")?) {
+        let mask = imgcmp::mask(&pic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
+        let cut = mask.cut_edges();
+        if !cut.is_empty() {
+            v["cut_off"] = json!(format!("the subject runs into the {} edge of the picture, so it is probably cut off there: the true outline is longer on that side, and proportions and match scores from this picture are skewed by the missing part", cut.join(" and ")));
+        }
+    }
     v["objects"] = json!(names);
     v["view"] = label.clone();
     if let Some(t) = tried {

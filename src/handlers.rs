@@ -477,6 +477,14 @@ fn op_transform(s: &mut Session, a: &Args) -> R {
     } else if a.has("angle") {
         return Err(err("E_PARAM", "transform: 'angle' needs 'axis', the direction to turn about, e.g. [0,1,0]").hint("for turns about the world axes use \"rotate\": [x, y, z]"));
     }
+    // Point one of the object's axes along a direction: a leaf built along +z laid out toward [1,0,0.5].
+    if let Some(to) = a.vec3("aim")? {
+        let from = match a.str("aim_axis")?.unwrap_or("z") { "x" => V3::X, "y" => V3::Y, "z" => V3::Z, "-x" => -V3::X, "-y" => -V3::Y, "-z" => -V3::Z, o => return Err(err("E_PARAM", format!("transform: 'aim_axis' is x, y, z, -x, -y or -z, got \"{o}\""))) };
+        if to.length() < 1e-9 {
+            return Err(err("E_PARAM", "transform: 'aim' must not be [0,0,0]"));
+        }
+        spin = spin * DMat4::from_quat(glam::DQuat::from_rotation_arc(from, to.normalize()));
+    }
     if scale == V3::ONE && rot == V3::ZERO && translate == V3::ZERO && spin == DMat4::IDENTITY {
         return Err(err("E_NO_OP", "transform: nothing to do").hint("give at least one of translate, move_to, rotate, scale"));
     }
@@ -544,6 +552,15 @@ fn op_duplicate(s: &mut Session, a: &Args) -> R {
             *p += t;
         }
     }
+    // The other side of a symmetric model: flip the copy across a plane through the origin (or `mirror_at`).
+    if let Some(ax) = a.str("mirror")? {
+        let k = match ax { "x" => 0, "y" => 1, "z" => 2, o => return Err(err("E_PARAM", format!("duplicate: 'mirror' is \"x\", \"y\" or \"z\", the axis the copy is flipped along, got \"{o}\""))) };
+        let at = a.num_or("mirror_at", 0.0)?;
+        for p in &mut mesh.positions {
+            p[k] = 2.0 * at - p[k];
+        }
+        mesh.flip();
+    }
     let (shade, mat) = (s.scene.objects[i].1.shade, s.scene.objects[i].1.mat.clone());
     let name = s.add(a.str("name")?, src, mesh, color, a.bool_or("replace", false)?)?;
     let j = s.scene.index(&name).unwrap();
@@ -573,6 +590,27 @@ fn op_rename(s: &mut Session, a: &Args) -> R {
 fn op_color(s: &mut Session, a: &Args) -> R {
     let name = object_name(a)?;
     let c = a.color("color")?;
+    if a.has("faces") {
+        // Colour is per object, so coloured faces move into an object of their own.
+        let sel = faces(s, a, name)?;
+        let n = sel.iter().filter(|b| **b).count();
+        if n == 0 || n == sel.len() {
+            return Err(err("E_PARAM", format!("color: the selection matches {n} of {} faces; it must take some but not all (leave 'faces' out to colour the whole object)", sel.len())));
+        }
+        let mut part = s.mesh(name)?.clone();
+        part.retain_faces(|f| sel[f]);
+        part.compact();
+        let m = s.mesh_mut(name)?;
+        m.retain_faces(|f| !sel[f]);
+        m.compact();
+        let i = s.scene.index(name).ok_or_else(|| s.not_found(name))?;
+        let (shade, mat) = (s.scene.objects[i].1.shade, s.scene.objects[i].1.mat.clone());
+        let new = s.add(Some(a.str("as")?.unwrap_or(&format!("{name}_colored"))), "part", part, c, a.bool_or("replace", false)?)?;
+        let j = s.scene.index(&new).unwrap();
+        s.scene.objects[j].1.shade = shade;
+        s.scene.objects[j].1.mat = mat;
+        return Ok(json!({"op": "color", "object": name, "color": c, "faces_moved": n, "new_object": new, "note": format!("colour is per object, so those faces are now the object '{new}' in the same place; '{name}' keeps the rest. Both are open where they were cut apart, which is fine for a game asset: do it after booleans, bevels and other edits that need a closed solid")}));
+    }
     let i = s.scene.index(name).ok_or_else(|| s.not_found(name))?;
     s.scene.objects[i].1.color = c;
     Ok(json!({"op": "color", "object": name, "color": c}))
@@ -991,12 +1029,17 @@ fn op_trim(s: &mut Session, a: &Args) -> R {
         m = mo::merge_coplanar(&m, 0.5);
     }
     let before = s.mesh(name)?.bbox();
+    let m_box = m.bbox();
     s.set_mesh(name, m)?;
     let mut extra = json!({"kept": "the side the normal points to"});
+    if let (Some((l0, h0)), Some((l1, h1))) = (before, m_box) {
+        let r = |x: f64| (x * 1e3).round() / 1e3;
+        extra["removed"] = json!(format!("was x {}..{}, y {}..{}, z {}..{}; now x {}..{}, y {}..{}, z {}..{}", r(l0.x), r(h0.x), r(l0.y), r(h0.y), r(l0.z), r(h0.z), r(l1.x), r(h1.x), r(l1.y), r(h1.y), r(l1.z), r(h1.z)));
+    }
     if let (Some((l0, h0)), Some((l1, h1))) = (before, s.mesh(name)?.bbox()) {
         let (v0, v1) = ((h0 - l0).max(V3::splat(1e-9)), h1 - l1);
         let share = (v1.x * v1.y * v1.z) / (v0.x * v0.y * v0.z);
-        if share < 0.35 {
+        if share < 0.5 {
             extra["warning"] = json!(format!("only about {:.0}% of the object's bounding box is left. If the wrong side was kept, undo and flip the normal", share * 100.0));
         }
     }
@@ -1591,7 +1634,7 @@ pub static OPS: &[OpDef] = &[
         opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
     op!("lathe", "create", op_lathe, creates, "Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.", [
-        req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down."),
+        req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down and end on the axis, e.g. a pot: [[0,0],[0.3,0],[0.45,0.6],[0.5,0.7],[0.4,0.7],[0.27,0.08],[0,0.08]]. Never let the profile cross itself."),
         opt("segments", "integer", "20", "Divisions around the axis."),
         opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces."),
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
@@ -1718,6 +1761,9 @@ pub static OPS: &[OpDef] = &[
         opt("thickness", "number", "9% of a floor", "Wall thickness; the reveal depth that makes the wall read as solid."),
         opt("door", "integer", "none", "Bay (from 0 at the left) that has the door on the ground floor."),
         opt("skip", "[floor,bay][]", "none", "Positions left as plain wall, e.g. [[0,0],[1,2]]."),
+        opt("siding", "integer", "0", "Horizontal lap boards (clapboard, plank siding) on the outside: this many boards over the wall height, continued up the gable. Each board is one tilted strip between the openings, so it shades as a real board for about 2 triangles; 10 to 16 boards reads well. Alternate boards go into NAME_siding and NAME_siding_2 in two close tones."),
+        opt("siding_depth", "number", "about 0.02", "How far the lower edge of each board stands out."),
+        opt("siding_color", "color", "a little darker than the wall", "Colour of the boards."),
         opt("openings", "object[]", "none", "Extra openings placed freely, for walls that are not a regular grid: [{\"x\": centre from the middle of the wall, \"z\": lower edge, \"width\", \"height\", \"arch\": 0..1, \"door\": true}]. They may span floors (a tall door, a shop window). With `gable` set, an opening whose z is at or above the wall height is cut into the gable triangle (an attic window). Use `bays` 1 with `skip` [[0,0]] for a wall with only free openings."),
         opt("window_width", "number", "45% of a bay", "Window opening width."),
         opt("window_height", "number", "45% of a floor", "Window opening height."),
@@ -1820,6 +1866,8 @@ pub static OPS: &[OpDef] = &[
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
+        opt("aim", "vec3", "none", "Turn the object so that its `aim_axis` points along this direction, by the shortest turn: a leaf, arm, branch or barrel built upright along +z is laid out toward [1, 0, 0.5]. Applied after `rotate`; add `axis` and `angle` to roll it about its new length."),
+        opt("aim_axis", "string", "z", "Which of the object's axes `aim` points: x, y, z, -x, -y or -z."),
         opt("axis", "vec3", "none", "With `angle`: one turn about any direction through the pivot, applied after `rotate`. Rolls a tilted part about its own length, or tilts a leaf about the line it grows along."),
         opt("angle", "number", "none", "Degrees to turn about `axis`."),
         opt("scale", "number|vec3", "1", "Scale factor(s) about the pivot. Negative mirrors (normals stay correct)."),
@@ -1837,14 +1885,16 @@ pub static OPS: &[OpDef] = &[
         OBJ,
         opt("name", "string", "auto", "Name of the copy."),
         opt("translate", "vec3", "[0,0,0]", "Offset of the copy."),
+        opt("mirror", "x | y | z", "none", "Flip the copy to the other side of the model along this axis: \"x\" turns a left arm at x = -0.4 into the right arm at x = 0.4. The usual way to make the second of a left/right pair."),
+        opt("mirror_at", "number", "0", "Position of the mirror plane on that axis."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name instead of failing."),
-    ], r#"{"op":"duplicate","object":"leg","name":"leg_2","translate":[1,0,0]}"#),
+    ], r#"{"op":"duplicate","object":"arm_l","name":"arm_r","mirror":"x"}"#),
     op!("delete", "object", op_delete, mutates, "Delete objects.", [
         opt("object", "string", "none", "One object."),
         opt("objects", "string[]", "none", "Several objects."),
     ], r#"{"op":"delete","object":"scratch"}"#),
     op!("rename", "object", op_rename, mutates, "Rename an object.", [OBJ, req("to", "string", "New unique name.")], r#"{"op":"rename","object":"box_1","to":"base"}"#),
-    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export.", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\".")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
+    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export. With `faces`, colour only part of it: those faces become an object of their own (two-tone facets, moss on the upward faces, a painted stripe, a dark underside).", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\"."), opt("faces", "selection", "none", "Only these faces: a list of face ids or a query such as {\"side\":\"+z\"} (faces looking up). They move into a new object."), opt("as", "string", "OBJECT_colored", "Name of the new object that takes the selected faces.")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
     op!("material", "object", h3::op_material, mutates, "Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.", [
         opt("object", "string", "none", "Object to change."),
         opt("objects", "string[]", "none", "Several objects at once."),

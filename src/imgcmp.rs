@@ -60,6 +60,21 @@ pub struct Mask {
 }
 
 impl Mask {
+    /// Edges of the picture the subject runs into: it is probably cut off there.
+    pub fn cut_edges(&self) -> Vec<&'static str> {
+        let mut out = vec![];
+        if self.w < 4 || self.h < 4 {
+            return out;
+        }
+        let row = |y: usize| (0..self.w).filter(|x| self.on[y * self.w + x]).count();
+        let col = |x: usize| (0..self.h).filter(|y| self.on[y * self.w + x]).count();
+        for (name, n, len) in [("top", row(0), self.w), ("bottom", row(self.h - 1), self.w), ("left", col(0), self.h), ("right", col(self.w - 1), self.h)] {
+            if n * 50 > len {
+                out.push(name);
+            }
+        }
+        out
+    }
     /// Bounding box of the subject: (x0, y0, x1, y1), end exclusive.
     pub fn bbox(&self) -> Option<(usize, usize, usize, usize)> {
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
@@ -174,7 +189,9 @@ pub fn mask(p: &Picture, threshold: f64) -> Mask {
                 visit(i + p.w);
             }
         }
-        if members.len() * 500 < total {
+        // Small pieces at the picture's edge are bits of something else that the crop caught.
+        let at_edge = members.iter().any(|&i| i % p.w == 0 || i % p.w == p.w - 1 || i / p.w == 0 || i / p.w == p.h - 1);
+        if members.len() * 500 < total || (at_edge && members.len() * 25 < total) {
             for j in members {
                 on[j] = false;
             }

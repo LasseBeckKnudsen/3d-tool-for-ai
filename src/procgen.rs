@@ -1007,6 +1007,63 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     if !shut.positions.is_empty() {
         parts.push(add_part(s, a, &format!("{name}_shutters"), shut, a.color("shutter_color")?.unwrap_or([0.25, 0.4, 0.35]), None)?);
     }
+    // Lap siding: one tilted strip per board between the openings, so every board casts its own shadow line.
+    let boards = a.int_or("siding", 0)?.clamp(0, 60) as usize;
+    if boards > 0 {
+        let bh = hgt / boards as f64;
+        let lap = a.pos("siding_depth", 0.02 * u)?;
+        let (xl, xr) = (-w * 0.5 + between, w * 0.5 - between);
+        let (mut sd, mut sd2) = (Mesh::new(), Mesh::new());
+        let mut row = 0usize;
+        let mut z0 = 0.0;
+        while z0 < top - bh * 0.25 {
+            let z1 = (z0 + bh).min(top);
+            // In the gable the wall narrows toward the ridge.
+            let half = |z: f64| if z <= hgt || top <= hgt { xr } else { xr * ((top - z) / (top - hgt)).max(0.0) };
+            let (hb, ht) = (half(z0), half(z1));
+            let mut spans: Vec<(f64, f64)> = vec![(-hb, hb)];
+            for (o, rise) in open.iter().zip(&rises) {
+                if o.2 < z1 - 1e-9 && o.3 + rise > z0 + 1e-9 {
+                    let mut next = vec![];
+                    for (p, q) in spans {
+                        if o.0 > p + 1e-6 {
+                            next.push((p, o.0.min(q)));
+                        }
+                        if o.1 < q - 1e-6 {
+                            next.push((o.1.max(p), q));
+                        }
+                    }
+                    spans = next.into_iter().filter(|(p, q)| q - p > 1e-6).collect();
+                }
+            }
+            let _ = xl;
+            for (p, q) in spans {
+                // The outer ends follow the gable slope; ends at an opening stay upright.
+                let tp = if p <= -hb + 1e-9 { -ht } else { p };
+                let tq = if q >= hb - 1e-9 { ht } else { q };
+                if tq - tp < -1e-9 || q - p < 1e-6 {
+                    continue;
+                }
+                let sd = if row % 2 == 0 { &mut sd } else { &mut sd2 };
+                let ids = [sd.add_vert(V3::new(p, -lap, z0)), sd.add_vert(V3::new(q, -lap, z0)), sd.add_vert(V3::new(tq.max(tp), -lap * 0.12, z1)), sd.add_vert(V3::new(tp, -lap * 0.12, z1))];
+                if (tq - tp).abs() < 1e-6 {
+                    sd.push_face(&ids[..3]);
+                } else {
+                    sd.push_face(&ids);
+                }
+            }
+            row += 1;
+            z0 = z1;
+        }
+        if !sd.positions.is_empty() {
+            // Alternate boards in two close tones, so the courses read from any light.
+            let sc = a.color("siding_color")?.unwrap_or([wall_color[0] * 0.96, wall_color[1] * 0.96, wall_color[2] * 0.96]);
+            parts.push(add_part(s, a, &format!("{name}_siding"), sd, sc, None)?);
+            if !sd2.positions.is_empty() {
+                parts.push(add_part(s, a, &format!("{name}_siding_2"), sd2, [sc[0] * 0.86, sc[1] * 0.86, sc[2] * 0.86], None)?);
+            }
+        }
+    }
     done(s, a, &made, json!({
         "parts": parts,
         "openings": open.len(),
