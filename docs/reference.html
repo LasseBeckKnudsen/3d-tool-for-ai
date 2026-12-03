@@ -996,7 +996,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>beside</code></td><td>string</td><td><code>none</code></td><td>Reference image to place to the left of the views, so one picture shows the target and the model together.</td></tr>
 <tr><td><code>dimensions</code></td><td>boolean</td><td><code>false</code></td><td>Draw the overall width and height with their values on the axis-aligned views.</td></tr>
 <tr><td><code>labels</code></td><td>boolean</td><td><code>true</code></td><td>Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image.</td></tr>
-<tr><td><code>path</code></td><td>string</td><td><code>auto</code></td><td>Output PNG path. Auto-numbered in the working directory when omitted.</td></tr>
+<tr><td><code>path</code></td><td>string</td><td><code>auto</code></td><td>Output PNG path, relative to --dir (or the current folder). When omitted the picture is numbered into a `kiln_renders` folder there; the result gives its path.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;render&quot;,&quot;views&quot;:[&quot;iso&quot;,&quot;front&quot;],&quot;wireframe&quot;:true}</code></pre></details>
 <details class="op" data-op="review critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing uvs, failed spec checks. each finding has a suggested fix."><summary><code class="opname">review</code><span class="sig">no parameters</span><span class="sum">Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.</span></summary>

@@ -2210,7 +2210,7 @@ pub static OPS: &[OpDef] = &[
         opt("beside", "string", "none", "Reference image to place to the left of the views, so one picture shows the target and the model together."),
         opt("dimensions", "boolean", "false", "Draw the overall width and height with their values on the axis-aligned views."),
         opt("labels", "boolean", "true", "Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image."),
-        opt("path", "string", "auto", "Output PNG path. Auto-numbered in the working directory when omitted."),
+        opt("path", "string", "auto", "Output PNG path, relative to --dir (or the current folder). When omitted the picture is numbered into a `kiln_renders` folder there; the result gives its path."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
     op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
     op!("budget", "verify", crate::budget::op_budget, mutates, "Record the triangle budget you judge fair for this model, then measure against it: each object's share of the triangles next to its share of the visible surface. You choose the number from the task (what the asset is, size on screen, copies per scene, outline complexity, the brief); with no budget set it returns typical ranges as a reference. Every batch then reports the total against it. Revise it with a reason when a render justifies it. `fit` reduces the parts that are heavy for their size.", [

@@ -278,10 +278,13 @@ impl Session {
     }
 
     pub fn next_render_path(&mut self) -> PathBuf {
+        // Pictures without a path collect in one folder beside the work, not loose in it.
+        let dir = self.base_dir.join("kiln_renders");
+        let dir = if std::fs::create_dir_all(&dir).is_ok() { dir } else { self.base_dir.clone() };
         // Every call is its own process, so number past the files already there.
         loop {
             self.render_counter += 1;
-            let p = self.base_dir.join(format!("kiln_render_{:03}.png", self.render_counter));
+            let p = dir.join(format!("kiln_render_{:03}.png", self.render_counter));
             if !p.exists() || self.render_counter > 9999 {
                 return p;
             }

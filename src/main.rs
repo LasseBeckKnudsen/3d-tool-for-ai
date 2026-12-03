@@ -14,6 +14,8 @@ USAGE
       operations, one operation object, or {"ops": [...], "atomic": bool}.
       Batches of more than 12 operations print a short result: full output
       for checks and renders, one line for each change. --full prints all.
+      Every batch of 4 or more starts with "at_a_glance": total triangles,
+      objects with mesh issues, and how many hints and warnings to read.
   kiln do '<json>' [--project P] [--dir D] [--pretty]
       Run operations given inline.
   kiln ops [NAME...] [--json]
@@ -178,6 +180,24 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
         Err(e) => return usage_error(&e),
     };
     let mut result = s.run_batch(&ops, atomic);
+    // The numbers an agent looks for after a batch, in one place at the top of the output.
+    if ops.len() > 3 && result["ok"] == json!(true) {
+        let mut issues = serde_json::Map::new();
+        let (mut hints, mut warnings) = (0, 0);
+        for r in result["results"].as_array().into_iter().flatten() {
+            hints += r["hints"].as_array().map_or(0, |h| h.len());
+            warnings += usize::from(r["result"].get("warning").is_some() || r.get("warning").is_some());
+            let Some(name) = r["object"].as_str() else { continue };
+            match r["result"]["issues"].as_array().filter(|i| !i.is_empty()) {
+                Some(i) => issues.insert(name.to_string(), json!(i)),
+                None => issues.remove(name),
+            };
+        }
+        let live = s.scene.names();
+        issues.retain(|k, _| live.contains(k));
+        let tris: usize = s.scene.objects.iter().map(|(_, o)| o.mesh.num_triangles()).sum();
+        result["at_a_glance"] = json!({"operations": ops.len(), "objects": live.len(), "triangles_total": tris, "objects_with_issues": issues, "hints": hints, "warnings": warnings});
+    }
     if let Err(e) = save_session(c, &s) {
         return usage_error(&e);
     }
