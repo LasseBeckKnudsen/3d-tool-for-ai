@@ -8,6 +8,7 @@ use crate::mesh::{Mesh, V3};
 use crate::ops as mo;
 use crate::primitives as prim;
 use crate::handlers2 as h2;
+use crate::handlers3 as h3;
 use crate::render::{self, Mode, RenderObject, RenderOpts, View};
 use crate::select::select_faces;
 use crate::session::{opt, req, Args, KilnError, OpDef, Session, CREATE_PARAMS, P, R};
@@ -289,7 +290,26 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
     }
     let seg = a.int_or("segments", 16)?.clamp(3, 512);
     guard("tube", path.len() * seg as usize)?;
-    create(s, a, "tube", prim::tube(&path, a.pos("radius", 0.1)?, seg, closed, a.bool_or("caps", true)?))
+    let radius = a.pos("radius", 0.1)?;
+    let radii: Vec<f64> = match a.get("radii") {
+        None => vec![radius; path.len()],
+        Some(v) => {
+            let ctl: Vec<f64> = v.as_array().and_then(|l| l.iter().map(|x| x.as_f64().filter(|r| *r > 0.0)).collect()).filter(|l: &Vec<f64>| l.len() >= 2)
+                .ok_or_else(|| err("E_PARAM", "tube: 'radii' must be a list of 2 or more positive numbers, spread evenly from the start of the path to its end"))?;
+            // Spread the control radii along the path by distance.
+            let mut dist = vec![0.0];
+            for w in path.windows(2) {
+                dist.push(dist.last().unwrap() + (w[1] - w[0]).length());
+            }
+            let total = dist.last().copied().unwrap_or(1.0).max(1e-12);
+            dist.iter().map(|d| {
+                let f = d / total * (ctl.len() - 1) as f64;
+                let i = (f.floor() as usize).min(ctl.len() - 2);
+                ctl[i] + (ctl[i + 1] - ctl[i]) * (f - i as f64)
+            }).collect()
+        }
+    };
+    create(s, a, "tube", prim::tube(&path, &radii, seg, closed, a.bool_or("caps", true)?))
 }
 fn op_mesh(s: &mut Session, a: &Args) -> R {
     let verts = points3(a, "vertices")?;
@@ -392,7 +412,11 @@ fn op_duplicate(s: &mut Session, a: &Args) -> R {
             *p += t;
         }
     }
+    let (shade, mat) = (s.scene.objects[i].1.shade, s.scene.objects[i].1.mat.clone());
     let name = s.add(a.str("name")?, src, mesh, color, false)?;
+    let j = s.scene.index(&name).unwrap();
+    s.scene.objects[j].1.shade = shade;
+    s.scene.objects[j].1.mat = mat;
     done(s, a, &name, json!({"source": src}))
 }
 
@@ -440,6 +464,7 @@ fn op_join(s: &mut Session, a: &Args) -> R {
     }
     let target = a.str("name")?.unwrap_or(&names[0]).to_string();
     let shade = s.scene.objects[s.scene.index(&names[0]).unwrap()].1.shade;
+    let mat = s.scene.objects[s.scene.index(&names[0]).unwrap()].1.mat.clone();
     for n in &names {
         s.remove(n)?;
     }
@@ -447,6 +472,7 @@ fn op_join(s: &mut Session, a: &Args) -> R {
     // The joined object keeps the first object's shading, as it keeps its colour.
     let i = s.scene.index(&name).unwrap();
     s.scene.objects[i].1.shade = shade;
+    s.scene.objects[i].1.mat = mat;
     done(s, a, &name, json!({"note": "shells are combined but not fused; use boolean union to fuse overlapping parts into one solid"}))
 }
 
@@ -693,7 +719,8 @@ fn op_displace(s: &mut Session, a: &Args) -> R {
 fn deform(s: &mut Session, a: &Args, mode: mo::Deform) -> R {
     let name = object_name(a)?;
     let axis = a.axis("axis", 2)?;
-    mo::deform(s.mesh_mut(name)?, mode, axis);
+    let pivot = a.vec3("pivot")?;
+    mo::deform(s.mesh_mut(name)?, mode, axis, pivot);
     done(s, a, name, json!({}))
 }
 fn op_twist(s: &mut Session, a: &Args) -> R {
@@ -813,6 +840,9 @@ fn op_inspect(s: &mut Session, a: &Args) -> R {
         v["uv"] = crate::uv::stats(m);
         let i = s.scene.index(name).unwrap();
         v["shading"] = s.scene.objects[i].1.shade.map_or(json!("flat"), |a| json!({"smooth_angle": a}));
+        if !s.scene.objects[i].1.mat.is_default() {
+            v["material"] = s.scene.objects[i].1.mat.to_json();
+        }
         let tags = m.tag_counts();
         if !tags.is_empty() {
             v["face_names"] = json!(tags.iter().map(|(n, c)| json!({"name": n, "faces": c})).collect::<Vec<_>>());
@@ -1071,10 +1101,13 @@ fn op_render(s: &mut Session, a: &Args) -> R {
         objs.push(RenderObject {
             mesh: m,
             color: s.scene.color_of(i),
-            flagged_edges: r.as_ref().map(|r| r.flagged_edges.as_slice()).unwrap_or(&[]),
+            // Two-sided surfaces (leaf cards, cloth) are open on purpose: no open-edge markers.
+            flagged_edges: if o.mat.double_sided { &[] } else { r.as_ref().map(|r| r.flagged_edges.as_slice()).unwrap_or(&[]) },
             flagged_faces: r.as_ref().map(|r| r.flagged_faces.as_slice()).unwrap_or(&[]),
             shade: o.shade,
             face_colors,
+            mat: Some(&o.mat),
+            tint: o.mat.tint,
         });
     }
     let mut bounds: Option<(V3, V3)> = None;
@@ -1089,9 +1122,28 @@ fn op_render(s: &mut Session, a: &Args) -> R {
             opts.caption = Some(format!("SIZE X {:.3}  Y {:.3}  Z {:.3}", d.x, d.y, d.z));
         }
     }
-    let img = render::render(&objs, &opts);
+    let mut img = render::render(&objs, &opts);
     let labels: Vec<String> = opts.views.iter().map(|v| v.label().to_lowercase()).collect();
     drop(objs);
+    if let Some(bp) = a.str("beside")? {
+        // The reference picture goes to the left of the views, so one look compares both.
+        let p = s.resolve(bp);
+        let data = std::fs::read(&p).map_err(|e| err("E_IO", format!("render: cannot read {}: {e}", p.display())))?;
+        let pic = crate::imgcmp::load(&data).map_err(|e| err("E_IO", format!("render: {e}")))?;
+        let side = (img.height as usize).min(opts.size as usize * 2).max(64);
+        let k = side as f64 / pic.w.max(pic.h) as f64;
+        let (pw, ph) = (((pic.w as f64 * k) as u32).max(1), ((pic.h as f64 * k) as u32).max(1));
+        let mut out = render::Image::new(pw + 2 + img.width, img.height.max(ph), [40, 40, 40]);
+        for y in 0..ph {
+            for x in 0..pw {
+                let c = pic.px[((y as f64 / k) as usize).min(pic.h - 1) * pic.w + ((x as f64 / k) as usize).min(pic.w - 1)];
+                let al = c[3] as f32 / 255.0;
+                out.put(x as i32, y as i32, [0, 1, 2].map(|q| (c[q] as f32 * al + 255.0 * (1.0 - al)) as u8));
+            }
+        }
+        out.blit(&img, pw + 2, 0);
+        img = out;
+    }
     let (path, bytes) = write_png(s, a, &img)?;
     let flagged: usize = reports.iter().flatten().map(|r| r.flagged_edges.len() + r.flagged_faces.len()).sum();
     let mut legend = String::from("views are orthographic and share one scale, in reading order. ");
@@ -1172,24 +1224,38 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         return Err(err("E_NOT_FOUND", "export: the scene is empty"));
     }
     let y_up = up_axis(a, &fmt)?;
-    let mut named = Vec::new();
     let mut warnings = Vec::new();
     let mut tris = 0;
+    let merge = a.bool_or("merge", false)?;
+    // Owned copies, so objects that look the same can be combined for the file.
+    let mut groups: Vec<(String, Mesh, usize, String)> = Vec::new();
+    let (mut lo, mut hi) = (V3::splat(f64::INFINITY), V3::splat(f64::NEG_INFINITY));
     for n in &names {
         let i = s.scene.index(n).ok_or_else(|| s.not_found(n))?;
         let r = s.report(n, false)?;
         for iss in r.issues.iter().filter(|i| i.severity == "error" || (fmt == "stl" && i.code == "open_boundary")) {
             warnings.push(format!("{n}: {} ({})", iss.code, iss.count));
         }
-        tris += s.scene.objects[i].1.mesh.num_triangles();
-        named.push(crate::io::Named { name: n, mesh: &s.scene.objects[i].1.mesh, color: s.scene.color_of(i), shade: s.scene.objects[i].1.shade });
+        let o = &s.scene.objects[i].1;
+        tris += o.mesh.num_triangles();
+        if let Some((a, b)) = o.mesh.bbox() {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        let key = format!("{:?}|{:?}|{}|{}", s.scene.color_of(i), o.shade, o.mat.to_json(), o.mesh.has_uvs());
+        match groups.iter_mut().find(|g| merge && g.3 == key) {
+            Some(g) => g.1.append(&o.mesh),
+            None => groups.push((n.clone(), (*o.mesh).clone(), i, key)),
+        }
     }
+    let named: Vec<crate::io::Named> = groups.iter().map(|(n, m, i, _)| crate::io::Named { name: n, mesh: m, color: s.scene.color_of(*i), shade: s.scene.objects[*i].1.shade, tint: s.scene.objects[*i].1.mat.tint, mat: Some(&s.scene.objects[*i].1.mat) }).collect();
     let data = crate::io::export(&named, &fmt, y_up).map_err(|e| err("E_IO", e))?;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     std::fs::write(&path, &data).map_err(|e| err("E_IO", format!("export: cannot write {}: {e}", path.display())))?;
-    let mut v = json!({"op": "export", "path": path.to_string_lossy(), "format": fmt, "bytes": data.len(), "objects": names, "triangles": tris, "up_axis": if y_up { "y" } else { "z" }});
+    let mut v = json!({"op": "export", "path": path.to_string_lossy(), "format": fmt, "bytes": data.len(), "objects": names, "triangles": tris, "up_axis": if y_up { "y" } else { "z" },
+        "meshes_in_file": named.len(), "size": v3json(hi - lo), "lowest_point_z": (lo.z * 1e5).round() / 1e5, "stands_on_ground": lo.z.abs() <= 0.002 * (hi.z - lo.z).max(1e-9)});
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
         v["note"] = json!("the file was written, but these objects have problems; run `inspect` for details and fixes");
@@ -1232,7 +1298,7 @@ macro_rules! op {
     };
 }
 
-static OPS: &[OpDef] = &[
+pub static OPS: &[OpDef] = &[
     // ---- create
     op!("box", "create", op_box, creates, "Box centred on the origin.", [
         opt("size", "number|vec3", "1", "Edge length, or [x, y, z] sizes."),
@@ -1290,6 +1356,7 @@ static OPS: &[OpDef] = &[
     op!("tube", "create", op_tube, creates, "Round tube that follows a path of 3D points: pipes, handles, cables, limbs.", [
         req("path", "[[x,y,z],...]", "Centre line points."),
         opt("radius", "number", "0.1", "Tube radius."),
+        opt("radii", "number[]", "none", "Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails."),
         opt("segments", "integer", "16", "Divisions around the tube."),
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
@@ -1303,16 +1370,40 @@ static OPS: &[OpDef] = &[
         opt("points", "[[x,y,z],...]", "none", "Points to wrap."),
         opt("objects", "string[]", "none", "Objects whose vertices are added to the point set."),
     ], r#"{"op":"hull","objects":["ball_a","ball_b"],"name":"blend"}"#),
-    op!("trace", "create", h2::op_trace, creates, "Turn a reference image into a starting shape. The subject's outline is traced and either extruded (prism) or revolved (lathe). Returns the traced points so they can be edited and rebuilt.", [
+    op!("trace", "create", h2::op_trace, creates, "Turn a reference image into a starting shape: extrude its outline (prism), revolve it (lathe), or puff it into a rounded solid (inflate), whole or split into coloured parts.", [
         req("image", "string", "PNG or JPEG showing the subject straight on, against a plain or transparent background."),
-        opt("mode", "string", "prism", "prism: extrude the outline, standing upright facing the front view. lathe: revolve half the width at each height around Z (round, symmetric objects)."),
+        opt("mode", "string", "prism", "prism: extrude the outline, standing upright facing the front view. lathe: revolve half the width at each height around Z (round, symmetric objects). inflate: puff the outline up into a rounded solid, thick where it is wide and thin where it is narrow (characters, animals, plants, anything organic)."),
+        opt("parts", "boolean", "false", "Inflate only: build every colour area of the picture (see `segment`) as its own coloured object, in place. Objects are named <name>_<region>."),
+        opt("region", "integer|integer[]", "none", "Inflate only: build just these colour areas from `segment`, as one object."),
+        opt("colors", "integer", "6", "Colour areas to look for; use the same value as in `segment`."),
+        opt("min_area", "number", "0.012", "As in `segment`."),
+        opt("puff", "number", "1", "Inflate only: thickness multiplier."),
+        opt("shared_body", "boolean", "true with parts", "Inflate only: thickness comes from the whole subject's outline, so parts join into one smooth body. False puffs each area on its own."),
+        opt("resolution", "integer", "90", "Inflate only: grid cells along the longest side (24 to 260). Higher follows the outline more closely and makes more triangles."),
+        opt("smooth", "integer", "2", "Inflate only: smoothing passes."),
         opt("height", "number", "1", "Height of the result; the width follows the image's proportions."),
-        opt("depth", "number", "height * 0.2", "Thickness along Y (prism only)."),
+        opt("depth", "number", "height * 0.2", "Thickness along Y for prism; for inflate, an upper limit on the thickness (default none)."),
         opt("segments", "integer", "48", "Divisions around the axis (lathe only)."),
         opt("detail", "number", "0.008", "How closely to follow the outline, as a fraction of its size. Smaller keeps more points."),
         opt("max_points", "integer", "160", "Upper limit on outline points (prism only)."),
         opt("threshold", "number", "40", "How different from the background a pixel must be to count as the subject (0 to 441). Ignored when the image has transparency."),
     ], r#"{"op":"trace","image":"vase.png","mode":"lathe","height":0.3,"name":"vase"}"#),
+    op!("scatter", "create", h3::op_scatter, mutates, "Spread copies of one object over the surface of another: leaves on a canopy, tiles on a roof, stones, rivets, grass. The copies become one object.", [
+        req("object", "string", "Object to copy. Model it at the origin with its base at z = 0 and its outward side along +Z. It is removed unless keep_source is set."),
+        req("on", "string", "Object whose surface receives the copies. It is not changed."),
+        opt("count", "integer", "100", "Number of copies."),
+        opt("faces", "selection", "all", "Limit the copies to part of the target, e.g. \"top\" or {\"normal\": [0,0,1], \"tolerance\": 60}."),
+        opt("scale", "number|[min,max]", "1", "Size of each copy, or a range to pick from."),
+        opt("align", "string", "normal", "normal: each copy's +Z follows the surface. up: copies stay upright. random: any direction."),
+        opt("spin", "number", "360", "Random turn about the copy's own Z, in degrees of total range. 0 keeps every copy facing the same way."),
+        opt("tilt", "number", "0", "Random lean in degrees."),
+        opt("droop", "number", "0", "0 to 1: bend each copy's direction toward hanging down, for leaves and cloth strips."),
+        opt("offset", "number", "0", "Lift each copy off the surface by this distance."),
+        opt("seed", "integer", "1", "Same seed, same layout."),
+        opt("keep_source", "boolean", "false", "Keep the source object."),
+        opt("name", "string", "auto", "Name of the result."),
+        opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
+    ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
         opt("front", "string", "none", "Image seen from the front (looking along +Y)."),
         opt("right", "string", "none", "Image seen from the right side (looking along -X)."),
@@ -1350,6 +1441,20 @@ static OPS: &[OpDef] = &[
     ], r#"{"op":"delete","object":"scratch"}"#),
     op!("rename", "object", op_rename, mutates, "Rename an object.", [OBJ, req("to", "string", "New unique name.")], r#"{"op":"rename","object":"box_1","to":"base"}"#),
     op!("color", "object", op_color, mutates, "Set an object's colour for renders and export.", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\".")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
+    op!("material", "object", h3::op_material, mutates, "Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.", [
+        opt("object", "string", "none", "Object to change."),
+        opt("objects", "string[]", "none", "Several objects at once."),
+        opt("color", "color", "unchanged", "Base colour."),
+        opt("emission", "color", "none", "Glow colour, for windows, lamps, screens, lava."),
+        opt("emission_strength", "number", "1", "Glow brightness. Above 1 blooms in engines that support it. With no emission colour it glows in the object's colour."),
+        opt("opacity", "number", "1", "0 to 1. Below 1 the surface is see-through (glass, water)."),
+        opt("double_sided", "boolean", "false", "Show both sides of each face. Use it for single-layer leaves, cloth, paper and hair cards instead of modelling a second side."),
+        opt("metallic", "number", "0", "0 to 1."),
+        opt("roughness", "number", "0.7", "0 (mirror-like) to 1 (matt)."),
+        opt("texture", "string", "unchanged", "PNG or JPEG file to wrap through the object's UVs, or \"none\" to remove. Needs UVs: `unwrap` first, or use `project_texture`."),
+        opt("cutout", "boolean|number", "auto", "Cut away the transparent parts of the texture (leaf and fence cards). On automatically when the texture has transparency; a number sets the alpha threshold."),
+        opt("tint", "boolean", "false", "Multiply the texture by the object's colour."),
+    ], r##"{"op":"material","object":"window","emission":"#ffd27a","emission_strength":2}"##),
     op!("join", "object", op_join, mutates, "Combine objects into one object without fusing their surfaces. For one watertight solid use boolean union instead.", [
         req("objects", "string[]", "Objects to combine. They are removed."),
         opt("name", "string", "first object's name", "Name of the result."),
@@ -1441,8 +1546,8 @@ static OPS: &[OpDef] = &[
         opt("octaves", "integer", "3", "Layers of detail, 1 to 8."),
         opt("seed", "integer", "0", "Different seeds give different patterns; the same seed always gives the same result."),
     ], r#"{"op":"displace","object":"rock","strength":0.15,"scale":0.6,"seed":7}"#),
-    op!("twist", "edit", op_twist, mutates, "Twist the mesh around an axis, progressively along its length.", [OBJ, req("angle", "number", "Total twist in degrees from one end to the other."), AXIS_Z], r#"{"op":"twist","object":"column","angle":90}"#),
-    op!("taper", "edit", op_taper, mutates, "Scale the cross-section progressively along an axis.", [OBJ, req("factor", "number", "Scale at the far end of the axis; the near end stays at 1. 0 comes to a point."), AXIS_Z], r#"{"op":"taper","object":"leg","factor":0.5}"#),
+    op!("twist", "edit", op_twist, mutates, "Twist the mesh around an axis, progressively along its length.", [OBJ, req("angle", "number", "Total twist in degrees from one end to the other."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"twist","object":"column","angle":90}"#),
+    op!("taper", "edit", op_taper, mutates, "Scale the cross-section progressively along an axis.", [OBJ, req("factor", "number", "Scale at the far end of the axis; the near end stays at 1. 0 comes to a point."), AXIS_Z, opt("pivot", "vec3", "bounding-box centre", "Point the axis passes through.")], r#"{"op":"taper","object":"leg","factor":0.5}"#),
     op!("bend", "edit", op_bend, mutates, "Bend the mesh into an arc along an axis. Needs subdivisions along that axis to look smooth.", [OBJ, req("angle", "number", "Total bend in degrees."), AXIS_Z], r#"{"op":"bend","object":"pipe","angle":90}"#),
     op!("boolean", "edit", op_boolean, mutates, "Combine solids: union fuses, difference cuts the tool out of the object, intersection keeps only the overlap. Both must be closed. The tool objects are consumed unless keep_tools is set.", [
         OBJ,
@@ -1460,6 +1565,14 @@ static OPS: &[OpDef] = &[
     op!("repair", "edit", op_repair, mutates, "One-step fix-up: weld, remove bad faces, fill holes, recalculate normals. Reports what each stage changed and the issues before and after.", [
         OBJ, opt("weld_distance", "number", "auto", "Merge distance for the weld stage."),
     ], r#"{"op":"repair","object":"scan"}"#),
+    op!("project_texture", "edit", h3::op_project_texture, mutates, "Paint a picture onto objects by projecting it straight through them from one side. The picture's subject is fitted to the objects' outline in that view. The quickest way to carry a reference image's colours and details onto a model.", [
+        opt("object", "string", "none", "Object to paint."),
+        opt("objects", "string[]", "none", "Several objects painted as one picture, so parts keep their place in it."),
+        req("image", "string", "PNG or JPEG."),
+        opt("view", "string", "front", "Side the picture is seen from: front, back, left, right or top."),
+        opt("fit", "string", "subject", "subject: the picture's subject (background removed) fills the objects' outline. image: the whole picture does."),
+        opt("threshold", "number", "40", "Background separation, as in `trace`."),
+    ], r#"{"op":"project_texture","objects":["body","head"],"image":"refs/character.jpg"}"#),
     op!("name_faces", "edit", h2::op_name_faces, mutates, "Give a set of faces a name. Named faces can be selected by that name later, and the names follow the faces through later edits (extrude, bevel, boolean, subdivide and the rest).", [
         OBJ, FACES_REQ,
         req("name", "string", "The name, e.g. \"lid_seat\". Faces have one name each; naming them again replaces it."),
@@ -1512,6 +1625,7 @@ static OPS: &[OpDef] = &[
         opt("highlight", "selection", "none", "Preview a face selection on one object: matched faces are painted orange, the rest grey. Use it before an edit to confirm the query selects what you mean."),
         opt("color_by", "string", "object", "\"names\" colours faces by their face name and returns the colour of each name."),
         opt("section", "object", "none", "Cut the view open: {\"axis\":\"x\"|\"y\"|\"z\",\"at\":number} hides everything beyond that coordinate (\"flip\":true hides the other side), or {\"normal\":[x,y,z],\"point\":[x,y,z]}. The cut through solid material is hatched orange. Without `views` you get the view facing the cut plus iso."),
+        opt("beside", "string", "none", "Reference image to place to the left of the views, so one picture shows the target and the model together."),
         opt("dimensions", "boolean", "false", "Draw the overall width and height with their values on the axis-aligned views."),
         opt("labels", "boolean", "true", "Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image."),
         opt("path", "string", "auto", "Output PNG path. Auto-numbered in the working directory when omitted."),
@@ -1571,6 +1685,14 @@ static OPS: &[OpDef] = &[
         opt("size", "integer", "768", "Image size in pixels."),
         opt("path", "string", "auto", "Output PNG path."),
     ], r#"{"op":"uv_layout","object":"crate"}"#),
+    op!("segment", "verify", h3::op_segment, reads, "Split a reference image into its areas of similar colour (hair, shirt, belt, wheels) and report each area's colour, position and size in model units, with a numbered map image. Tells you what parts the subject has and where, before modelling them.", [
+        req("image", "string", "PNG or JPEG with the subject on a plain or transparent background."),
+        opt("colors", "integer", "6", "How many distinct colours to look for (2 to 24). More splits finer."),
+        opt("min_area", "number", "0.012", "Areas smaller than this fraction of the subject are folded into a neighbour."),
+        opt("height", "number", "1", "Height of the whole subject in model units; positions are reported at this scale."),
+        opt("threshold", "number", "40", "Background separation, as in `trace`."),
+        opt("path", "string", "auto", "Where to write the numbered map image."),
+    ], r#"{"op":"segment","image":"refs/character.jpg","height":1.7}"#),
     op!("reference_info", "verify", h2::op_reference_info, reads, "Measure a reference image: the subject's width-to-height ratio, its width and position at each height, symmetry, enclosed openings and main colours. Numbers to model from instead of estimating by eye.", [
         req("image", "string", "PNG or JPEG, subject on a plain or transparent background."),
         opt("bands", "integer", "10", "How many height bands to measure."),
@@ -1596,7 +1718,8 @@ static OPS: &[OpDef] = &[
         opt("objects", "string[]", "all", "Objects to write."),
         opt("format", "string", "from extension", "glb, obj, stl or ply."),
         opt("up_axis", "string", "y for glb and obj, z for stl and ply", "Up axis to write."),
-    ], r#"{"op":"export","path":"out/model.glb"}"#),
+        opt("merge", "boolean", "false", "Combine objects that share the same colour, shading and material into one mesh in the file (fewer draw calls). The scene is not changed."),
+    ], r#"{"op":"export","path":"out/model.glb","merge":true}"#),
     // ---- session
     op!("undo", "session", op_undo, reads, "Undo the most recent changes.", [opt("steps", "integer", "1", "How many operations to undo.")], r#"{"op":"undo"}"#),
     op!("reset", "session", op_reset, mutates, "Delete every object. Can be undone.", [], r#"{"op":"reset"}"#),
@@ -1613,6 +1736,18 @@ static OPS: &[OpDef] = &[
         opt("args", "object", "defaults", "Parameter values that override the recipe's defaults."),
     ], r#"{"op":"recipe","name":"post","args":{"name":"gatepost","h":3}}"#),
     op!("recipes", "session", h2::op_recipes, reads, "List saved recipes with their parameters, or show one in full.", [opt("name", "string", "none", "Recipe to show.")], r#"{"op":"recipes"}"#),
+    op!("draw_texture", "session", h3::op_draw_texture, reads, "Paint flat shapes into a PNG to use as a texture: a leaf with a transparent background, a decal, a sign, stripes. Coordinates run 0 to 1 with the origin at the bottom-left, matching UVs.", [
+        req("path", "string", "PNG file to write."),
+        req("shapes", "object[]", "Drawn in order. Each has \"color\", optional \"opacity\", and one of \"polygon\": [[x,y],...], \"circle\": [cx, cy, radius], \"rect\": [x0, y0, x1, y1]."),
+        opt("size", "integer|[w,h]", "256", "Image size in pixels."),
+        opt("background", "string|color", "transparent", "\"transparent\" or a colour."),
+    ], r##"{"op":"draw_texture","path":"leaf.png","shapes":[{"polygon":[[0.5,0.02],[0.9,0.45],[0.5,0.98],[0.1,0.45]],"color":"#4f8a2b"},{"rect":[0.48,0.02,0.52,0.9],"color":"#3a6a1e"}]}"##),
+    op!("repeat", "session", h3::op_repeat, reads, "Run a list of operations several times with a counter, for rows, rings and stacks of parts. Inside the operations \"$i\" is the pass number from 0, \"$t\" runs from 0 to 1, \"=expr\" does arithmetic (sin and cos in degrees) and \"${i}\" inserts into names.", [
+        req("count", "integer", "Number of passes."),
+        req("ops", "object[]", "Operations to run on each pass."),
+        opt("var", "string", "i", "Name of the counter."),
+        opt("vars", "object", "none", "Extra named values usable as \"$name\" and inside expressions."),
+    ], r#"{"op":"repeat","count":6,"ops":[{"op":"box","name":"step_${i}","size":[1,0.3,0.1],"at":[0,"=i*0.3","=i*0.1"]}]}"#),
     op!("guide", "session", h2::op_guide, reads, "Workflow playbooks: how to approach a kind of task with this tool, step by step with example operations. Read the relevant one before starting.", [
         opt("topic", "string", "list topics", "start, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize or verify."),
     ], r#"{"op":"guide","topic":"from_reference"}"#),
@@ -1653,6 +1788,50 @@ pub fn op_json(d: &OpDef) -> Value {
         "op": d.name, "group": d.group, "summary": d.summary, "changes_scene": d.mutates, "params": params,
         "example": serde_json::from_str::<Value>(d.example).unwrap_or(json!(d.example)),
     })
+}
+
+/// Plain-text documentation, far shorter than the JSON: the catalogue as one line per
+/// operation, or full parameter lists for the named operations.
+pub fn describe_text(names: &[String]) -> Result<String, String> {
+    use std::fmt::Write;
+    let mut out = String::new();
+    if names.is_empty() {
+        let _ = writeln!(out, "{CONVENTIONS}\n");
+        let mut group = "";
+        for d in OPS {
+            if d.group != group {
+                group = d.group;
+                let _ = writeln!(out, "{}:", group.to_uppercase());
+            }
+            let sig: Vec<String> = d.params.iter().map(|p| if p.req { p.name.to_string() } else { format!("{}?", p.name) }).collect();
+            let first = d.summary.split(". ").next().unwrap_or(d.summary).trim_end_matches('.');
+            let _ = writeln!(out, "  {}({}) - {}", d.name, sig.join(", "), first);
+        }
+        let create: Vec<String> = CREATE_PARAMS.iter().map(|p| format!("{}?", p.name)).collect();
+        let _ = writeln!(out, "\nEvery CREATE operation also takes: {}", create.join(", "));
+        let _ = writeln!(out, "Full parameters and an example: kiln ops NAME [NAME...]   Face selections: kiln ops selection   Playbooks: kiln do '{{\"op\":\"guide\"}}'");
+        return Ok(out);
+    }
+    for n in names {
+        if n == "selection" {
+            let _ = writeln!(out, "selection:\n{SELECTION_DOC}\n");
+            continue;
+        }
+        let d = OPS.iter().find(|d| d.name == n).ok_or_else(|| format!("unknown operation '{n}'{}", crate::session::closest(n, OPS.iter().map(|d| d.name)).map(|c| format!(". Did you mean '{c}'?")).unwrap_or_default()))?;
+        let _ = writeln!(out, "{} ({}): {}", d.name, d.group, d.summary);
+        for p in d.params.iter() {
+            if p.req {
+                let _ = writeln!(out, "  {} ({}, required): {}", p.name, p.ty, p.doc);
+            } else {
+                let _ = writeln!(out, "  {} ({}, default {}): {}", p.name, p.ty, p.default, p.doc);
+            }
+        }
+        if d.creates {
+            let _ = writeln!(out, "  plus the shared create parameters: name, at, rotate, anchor, color, replace");
+        }
+        let _ = writeln!(out, "  example: {}\n", d.example);
+    }
+    Ok(out)
 }
 
 /// Machine-readable documentation: the whole catalogue, or one operation in full.

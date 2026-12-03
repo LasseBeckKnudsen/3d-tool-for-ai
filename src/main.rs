@@ -9,13 +9,16 @@ use std::process::ExitCode;
 const HELP: &str = r#"kiln - headless 3D modeling for AI agents. JSON in, JSON out, no UI.
 
 USAGE
-  kiln run [FILE|-] [--project P] [--dir D] [--no-atomic] [--pretty]
+  kiln run [FILE|-] [--project P] [--dir D] [--no-atomic] [--full] [--pretty]
       Run operations from a JSON file or stdin. The input is an array of
       operations, one operation object, or {"ops": [...], "atomic": bool}.
+      Batches of more than 12 operations print a short result: full output
+      for checks and renders, one line for each change. --full prints all.
   kiln do '<json>' [--project P] [--dir D] [--pretty]
       Run operations given inline.
-  kiln ops [NAME] [--pretty]
-      List every operation, or describe one (or "selection") in full.
+  kiln ops [NAME...] [--json]
+      List every operation on one line each, or describe the named ones (or
+      "selection") in full. Plain text; --json gives the same as JSON.
   kiln mcp [--project P] [--dir D]
       Serve the Model Context Protocol on stdio.
   kiln inspect FILE [--pretty]
@@ -35,6 +38,7 @@ OPTIONS
   --dir D       Directory that relative import, export and render paths use.
                 Default: the current directory.
   --pretty      Indent the JSON output.
+  --full        Print every operation's full result, however long the batch.
 
 EXIT CODES
   0 success    1 an operation failed (details in the JSON)    2 bad usage
@@ -54,11 +58,13 @@ struct Cli {
     size: Option<u32>,
     pretty: bool,
     atomic: bool,
+    full: bool,
+    json: bool,
     wireframe: bool,
 }
 
 fn parse(args: &[String]) -> Result<Cli, String> {
-    let mut c = Cli { positional: vec![], project: None, dir: None, out: None, size: None, pretty: false, atomic: true, wireframe: false };
+    let mut c = Cli { positional: vec![], project: None, dir: None, out: None, size: None, pretty: false, atomic: true, wireframe: false, full: false, json: false };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
@@ -69,6 +75,8 @@ fn parse(args: &[String]) -> Result<Cli, String> {
             "--size" => c.size = Some(val("--size")?.parse().map_err(|_| "--size needs an integer")?),
             "--pretty" => c.pretty = true,
             "--no-atomic" => c.atomic = false,
+            "--full" => c.full = true,
+            "--json" => c.json = true,
             "--wireframe" => c.wireframe = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => c.positional.push(a.clone()),
@@ -126,12 +134,37 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
         Ok(s) => s,
         Err(e) => return usage_error(&e),
     };
-    let result = s.run_batch(&ops, atomic);
+    let mut result = s.run_batch(&ops, atomic);
     if let Err(e) = save_session(c, &s) {
         return usage_error(&e);
     }
+    if !c.full {
+        shorten(&mut result);
+    }
     print(&result, c.pretty);
     if result["ok"] == json!(true) { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+/// Long batches: keep checks, renders and anything with a hint in full, and cut each
+/// plain change down to its name and size, so the output stays small enough to read.
+fn shorten(result: &mut Value) {
+    let Some(list) = result.get_mut("results").and_then(|r| r.as_array_mut()) else { return };
+    if list.len() <= 12 {
+        return;
+    }
+    let mut cut = 0;
+    for r in list.iter_mut() {
+        let changes = r.get("op").and_then(|o| o.as_str()).and_then(|n| handlers::OPS.iter().find(|d| d.name == n)).map_or(false, |d| d.mutates);
+        let quiet = r.get("hints").and_then(|h| h.as_array()).map_or(true, |h| h.is_empty());
+        if changes && quiet && r.get("result").is_some() {
+            let b = &r["result"];
+            *r = json!({"op": r["op"], "object": r["object"], "triangles": b["triangles"], "size": b["size"]});
+            cut += 1;
+        }
+    }
+    if cut > 0 {
+        result["shortened"] = json!(format!("{cut} results are cut to name, triangles and size; results with hints, checks and renders are complete. Use --full for everything"));
+    }
 }
 
 fn main() -> ExitCode {
@@ -157,6 +190,13 @@ fn main() -> ExitCode {
             print!("{}", kiln::reference::html());
             ExitCode::SUCCESS
         }
+        "ops" if !c.json && !c.pretty => match handlers::describe_text(&c.positional) {
+            Ok(t) => {
+                print!("{t}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => usage_error(&e),
+        },
         "ops" => match handlers::describe(c.positional.first().map(|s| s.as_str())) {
             Ok(v) => {
                 print(&v, c.pretty);

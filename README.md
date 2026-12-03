@@ -38,6 +38,13 @@ the human layer:
   cluster, voxel) and measures each against the original. It only reports by default, so
   the agent decides: apply one in place, or keep it as a second object beside the original.
   `remesh`, `quads` and `compare` are available on their own.
+- **Materials and textures.** Glow, opacity, two-sided faces, image textures with cut-outs,
+  a shape painter for cards and decals, and projection of a picture onto a model.
+- **Shapes from a picture.** `segment` splits a reference into its colour areas, and
+  `trace` in inflate mode puffs an outline or an area into a rounded solid.
+- **Built to be cheap to drive.** `kiln ops` is one line per operation, long batches print
+  a short result, `repeat` and `scatter` replace outside scripts, and `export` reports
+  what an agent would otherwise re-import to check.
 - **Reference images.** `reference_info` reads a picture's silhouette, `trace` turns it
   into a prism or a lathed solid, `carve` builds a solid from front, side and top views,
   and `reference` scores the model against the picture and says where it differs.

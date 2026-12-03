@@ -438,14 +438,17 @@ pub const TOPICS: &[(&str, &str)] = &[
 pub fn playbook(topic: &str) -> Option<Value> {
     let steps: &[&str] = match topic {
         "start" => &[
-            "Work in small batches: 3 to 8 operations, then read the results. Every change returns size, watertight and issues for the object: read them instead of assuming.",
+            "Cheapest way to work: put a whole build in one JSON file and run it with `kiln run file.json --project p.kiln`, ending the file with one `render` (add \"beside\": <reference image> to see target and model in one picture). Long batches print a short result. Edit the file and run again from a `reset` rather than patching the scene step by step.",
+            "No outside script is needed for repeated parts: `repeat` loops operations with a counter and arithmetic, `radial_array` and `array` copy in rings and rows, `scatter` spreads copies over a surface, and `tube` with `radii` makes any tapered limb or branch between points.",
+            "Work in small batches while exploring: 3 to 8 operations, then read the results. Every change returns size, watertight and issues for the object: read them instead of assuming.",
             "Block out with primitives first (box, cylinder, lathe for anything round, prism for any flat outline, tube for anything that follows a path). Get sizes and positions right before adding detail.",
             "Place parts with `align` rather than computing coordinates: {\"op\":\"align\",\"object\":\"lid\",\"to\":\"body\",\"x\":\"center\",\"y\":\"center\",\"z\":\"outside_max\"}. Use a small negative `gap` when the parts will be fused.",
             "Select faces by meaning, not by id: face names such as \"top\" or \"side\" on primitives, {\"side\":\"+z\",\"extreme\":true}, or a box query. Preview a selection before using it: {\"op\":\"render\",\"object\":\"body\",\"highlight\":\"top\"}.",
             "State what done means early with `spec` (sizes, watertight, triangle budget, reference match). Each later result then reports which checks pass.",
             "Take a `checkpoint` before anything risky (bevel, boolean chains, decimate). `restore` returns to it; `compare` measures what changed since.",
             "Unsure about a number? Try several at once: {\"op\":\"variants\",\"ops\":[...],\"vary\":{\"r\":[0.2,0.3,0.4]}} renders them side by side without changing the scene.",
-            "Finish with `review`, then one `render`, then `export`.",
+            "Look beyond flat colour with `material`: glow for lamps and windows, opacity for glass, double_sided for single-layer leaves and cloth, a texture for painted detail.",
+            "Finish with `review`, then one `render`, then `export` (\"merge\": true combines same-looking objects; the result reports triangles, size and whether it stands on the ground, so no re-import is needed).",
         ],
         "hard_surface" => &[
             "Build the main body from a box, prism (any 2D outline extruded) or lathe. Prefer one prism with the right outline over many boxes fused together.",
@@ -464,9 +467,13 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "If the density matters, `optimize` at the end tries several methods and reports how far each strays from the original; you choose whether to apply one or keep it as a separate copy.",
         ],
         "from_reference" => &[
+            "Organic subject (character, creature, plant) from one front picture: {\"op\":\"trace\",\"image\":\"ref.png\",\"mode\":\"inflate\",\"height\":1.7,\"name\":\"body\"} puffs the outline into a rounded solid whose front outline matches the picture exactly. Then {\"op\":\"project_texture\",\"object\":\"body\",\"image\":\"ref.png\"} paints the picture onto it. That gives a recognisable base in two operations; spend the rest of the effort on depth: scale thickness along Y, add or replace parts that stick out (nose, hair, feet, hands, a snout), and check from the side.",
+            "See what parts the picture has: {\"op\":\"segment\",\"image\":\"ref.png\",\"height\":1.7} lists its colour areas with colour, position and size in model units and writes a numbered map. Build chosen areas as their own inflated part with `trace` \"region\": [ids], or all of them with \"parts\": true, then layer them (move a belt or boots slightly forward, scale them thicker).",
+            "A projected picture is right from the front only: the back shows it mirrored and the rim shows streaks. For parts seen from all sides (hair, a hat, a backpack) model them separately with plain colours, or project a second picture from that side.",
             "Measure first: {\"op\":\"reference_info\",\"image\":\"ref.png\"} returns the subject's width-to-height ratio, its width at each height band, symmetry, enclosed openings and main colours. Use those numbers for sizes instead of estimating by eye.",
             "Get a starting shape straight from the picture with `trace`: mode \"lathe\" for round symmetric things (vases, bottles, lamps, chess pieces), mode \"prism\" for flat outlines (logos, brackets, keys, letters, side profiles). It returns the traced points so you can edit and rebuild.",
             "With two or three views (front, right, top) use `carve`: it intersects the silhouettes into one solid, which captures the overall volume. Refine from there.",
+            "Look at target and model together: {\"op\":\"render\",\"beside\":\"ref.png\",\"views\":[\"front\",\"right\",\"iso\"]}.",
             "Compare as you go: {\"op\":\"reference\",\"image\":\"ref.png\",\"object\":\"vase\",\"view\":\"front\"} gives a match score, says at which heights the model is too wide or narrow, and writes an overlay picture. Fix the biggest difference, compare again.",
             "Make the target explicit: {\"op\":\"spec\",\"object\":\"vase\",\"matches_reference\":{\"image\":\"ref.png\",\"view\":\"front\",\"min\":0.9}}. `check` then tells you when you are there.",
             "The image should show the subject on a plain or transparent background, seen straight on (not in perspective). Photos at an angle only give rough proportions.",
@@ -484,7 +491,11 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Model normally, then run `optimize` toward the budget. It only reports: compare the candidates and apply the one with the lowest deviation that is still closed, or save it with `as` to keep the full version too.",
             "Run `shade` smooth with an angle near 30 to 45 so curved parts look round and hard edges stay crisp. This costs no triangles.",
             "Unwrap last, after all topology changes: `unwrap` method \"smart\" for general shapes, \"box\" for blocky ones. Check with {\"op\":\"render\",\"mode\":\"uv\"}: squares should stay square and similar in size.",
-            "Export GLB. It is written Y-up with normals and UVs.",
+            "Foliage, grass, hair and fences: draw one card with `draw_texture` (transparent background), put it on a `plane` with `unwrap` planar and {\"op\":\"material\",\"texture\":...,\"double_sided\":true}, then `scatter` it over a rough canopy shape. One card is 2 triangles.",
+            "Glowing windows and lamps: {\"op\":\"material\",\"object\":\"window\",\"emission\":\"#ffd27a\",\"emission_strength\":2}. Glass: \"opacity\": 0.4.",
+            "Rounded edges read as higher quality than sharp boxes: `bevel` with \"segments\": 2 on the main body before adding parts.",
+            "Parts of one colour may simply overlap; they do not need to be fused for a game asset.",
+            "Export GLB with \"merge\": true. It is written Y-up with normals, UVs, colours as linear values, textures embedded, and glow, opacity and double-sided flags.",
         ],
         "repair" => &[
             "`import`, then `inspect`: every issue comes with ids, locations and the operation that fixes it.",

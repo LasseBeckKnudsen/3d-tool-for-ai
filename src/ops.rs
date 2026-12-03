@@ -651,14 +651,14 @@ pub enum Deform {
 }
 
 /// Deform along `axis` over the mesh's extent on that axis.
-pub fn deform(m: &mut Mesh, mode: Deform, axis: usize) {
+pub fn deform(m: &mut Mesh, mode: Deform, axis: usize, pivot: Option<V3>) {
     let Some((lo, hi)) = m.bbox() else { return };
     let len = hi[axis] - lo[axis];
     if len <= 1e-12 {
         return;
     }
     let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-    let center = (lo + hi) * 0.5;
+    let center = pivot.unwrap_or((lo + hi) * 0.5);
     for p in &mut m.positions {
         let t = (p[axis] - lo[axis]) / len;
         match mode {

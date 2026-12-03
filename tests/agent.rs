@@ -393,3 +393,83 @@ fn fixes_from_the_blender_comparison() {
     let c = doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][0].as_f64().unwrap();
     assert!((c - 0.214).abs() < 0.005, "{c}");
 }
+
+#[test]
+fn materials_textures_and_helpers() {
+    let mut s = session("mat");
+    // A leaf card: drawn texture with a cut-out, two-sided, scattered over a canopy.
+    run(&mut s, json!({"op": "draw_texture", "path": "leaf.png", "size": 64, "shapes": [{"polygon": [[0.5, 0.0], [0.9, 0.5], [0.5, 1.0], [0.1, 0.5]], "color": "#4f8a2b"}]}));
+    run(&mut s, json!({"op": "plane", "name": "leaf", "size": [0.3, 0.4]}));
+    assert_eq!(fail(&mut s, json!({"op": "material", "object": "leaf", "texture": "leaf.png"})), "E_NO_UVS");
+    run(&mut s, json!({"op": "unwrap", "object": "leaf", "method": "planar"}));
+    let r = run(&mut s, json!({"op": "material", "object": "leaf", "texture": "leaf.png", "double_sided": true}));
+    assert_eq!(r["materials"][0]["cutout"], 0.5);
+    run(&mut s, json!({"op": "icosphere", "name": "canopy", "radius": 1, "at": [0, 0, 2]}));
+    let r = run(&mut s, json!({"op": "scatter", "object": "leaf", "on": "canopy", "count": 40, "name": "leaves", "droop": 0.3}));
+    assert_eq!(r["result"]["triangles"], 80);
+    let r = run(&mut s, json!({"op": "inspect", "object": "leaves"}));
+    assert_eq!(r["material"]["double_sided"], true);
+    // Glow and glass.
+    run(&mut s, json!({"op": "box", "name": "lamp", "color": "#ffcc66"}));
+    run(&mut s, json!({"op": "material", "object": "lamp", "emission": "#ffcc66", "emission_strength": 2}));
+    run(&mut s, json!({"op": "box", "name": "glass", "at": [2, 0, 0]}));
+    run(&mut s, json!({"op": "material", "object": "glass", "opacity": 0.4}));
+    assert_eq!(fail(&mut s, json!({"op": "material", "object": "glass", "opacity": 3})), "E_PARAM");
+    run(&mut s, json!({"op": "render", "views": ["iso"], "size": 96}));
+    // The GLB carries all of it, with the texture embedded.
+    let e = run(&mut s, json!({"op": "export", "path": "m.glb", "merge": true}));
+    assert_eq!(e["meshes_in_file"], 4);
+    let bytes = std::fs::read(e["path"].as_str().unwrap()).unwrap();
+    let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&bytes[20..20 + n]).unwrap();
+    let text = doc.to_string();
+    for want in ["\"alphaMode\":\"MASK\"", "\"alphaMode\":\"BLEND\"", "\"doubleSided\":true", "emissiveFactor", "KHR_materials_emissive_strength", "baseColorTexture", "image/png"] {
+        assert!(text.contains(want), "missing {want}");
+    }
+    // Materials survive a project round trip.
+    let p = s.to_project();
+    let mut s2 = Session::new(s.base_dir.clone());
+    s2.load_project(&p).unwrap();
+    let r = run(&mut s2, json!({"op": "inspect", "object": "leaves"}));
+    assert_eq!(r["material"]["texture_size"], json!([64, 64]));
+    // Loops, tapered tubes and a twist about a chosen point.
+    let r = run(&mut s, json!({"op": "repeat", "count": 5, "ops": [{"op": "box", "name": "step_${i}", "size": [1, 0.3, 0.1], "at": [5, "=i*0.3", "=i*0.1"]}]}));
+    assert_eq!(r["steps"], 5);
+    assert!((s.mesh("step_4").unwrap().bbox().unwrap().1.z - 0.45).abs() < 1e-9);
+    assert_eq!(fail(&mut s, json!({"op": "repeat", "count": 3, "ops": [{"op": "box", "name": "dup"}]})), "E_REPEAT");
+    assert!(s.scene.index("dup").is_none());
+    let r = run(&mut s, json!({"op": "tube", "name": "limb", "path": [[8, 0, 0], [8, 0, 1]], "radii": [0.3, 0.1], "segments": 12}));
+    let size = r["result"]["size"].as_array().unwrap();
+    assert!((size[0].as_f64().unwrap() - 0.6).abs() < 0.02, "{size:?}");
+    clean(&mut s, "limb");
+    run(&mut s, json!({"op": "twist", "object": "limb", "angle": 90, "pivot": [0, 0, 0]}));
+}
+
+#[test]
+fn shapes_from_a_picture() {
+    let mut s = session("seg");
+    // A two-colour figure: a red body with a blue head.
+    run(&mut s, json!({"op": "draw_texture", "path": "fig.png", "size": 200, "background": "#ffffff", "shapes": [{"rect": [0.3, 0.05, 0.7, 0.6], "color": "#c0392b"}, {"circle": [0.5, 0.75, 0.18], "color": "#2e5fb3"}]}));
+    let r = run(&mut s, json!({"op": "segment", "image": "fig.png", "height": 2, "colors": 2}));
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 2, "{r}");
+    assert!(regions[0]["color"].as_str().unwrap().starts_with("#b") || regions[0]["color"].as_str().unwrap().starts_with("#c"), "{}", regions[0]);
+    // Inflate the whole outline: closed, as tall as asked, rounder than a slab.
+    let r = run(&mut s, json!({"op": "trace", "image": "fig.png", "mode": "inflate", "height": 2, "name": "fig", "resolution": 60}));
+    assert_eq!(r["result"]["watertight"], true);
+    let size = r["result"]["size"].as_array().unwrap();
+    assert!((size[2].as_f64().unwrap() - 2.0).abs() < 0.08, "{size:?}");
+    assert!(size[1].as_f64().unwrap() > 0.3, "{size:?}");
+    assert!(run(&mut s, json!({"op": "reference", "image": "fig.png", "object": "fig"}))["match"].as_f64().unwrap() > 0.93);
+    // The picture goes onto the model.
+    let r = run(&mut s, json!({"op": "project_texture", "object": "fig", "image": "fig.png"}));
+    assert!(r["texture"].as_str().unwrap().ends_with("fig_projected.png"));
+    assert!(s.mesh("fig").unwrap().has_uvs());
+    run(&mut s, json!({"op": "render", "object": "fig", "beside": "fig.png", "views": ["front"], "size": 96}));
+    // Parts: one coloured object per area, and a single area on request.
+    let r = run(&mut s, json!({"op": "trace", "image": "fig.png", "mode": "inflate", "parts": true, "height": 2, "colors": 2, "name": "p", "resolution": 60}));
+    assert_eq!(r["objects"].as_array().unwrap().len(), 2);
+    assert!(s.scene.index("p_1").is_some() && s.scene.index("p_2").is_some());
+    run(&mut s, json!({"op": "trace", "image": "fig.png", "region": 2, "height": 2, "colors": 2, "name": "head", "resolution": 60}));
+    assert_eq!(fail(&mut s, json!({"op": "trace", "image": "fig.png", "region": 9, "height": 2, "colors": 2})), "E_NOT_FOUND");
+}

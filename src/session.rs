@@ -42,6 +42,7 @@ pub struct Object {
     pub color: Option<[f32; 3]>,
     /// Smooth shading: faces meeting at less than this angle (degrees) share normals. None is flat.
     pub shade: Option<f64>,
+    pub mat: crate::material::Material,
 }
 
 #[derive(Clone, Default)]
@@ -315,10 +316,11 @@ impl Session {
             Some(n) => n.to_string(),
             None => self.unique_name(prefix),
         };
-        let mut obj = Object { mesh: Arc::new(mesh), color, shade: None };
+        let mut obj = Object { mesh: Arc::new(mesh), color, shade: None, mat: Default::default() };
         match self.scene.index(&name) {
             Some(i) if replace => {
                 obj.shade = self.scene.objects[i].1.shade;
+                obj.mat = self.scene.objects[i].1.mat.clone();
                 self.scene.objects[i].1 = obj
             }
             Some(_) => {
@@ -667,6 +669,9 @@ fn scene_json(sc: &Scene) -> Vec<Value> {
             if let Some(a) = o.shade {
                 v["shade"] = json!(a);
             }
+            if !o.mat.is_default() {
+                v["material"] = o.mat.to_json();
+            }
             if m.has_uvs() {
                 v["uvs"] = json!(m.uvs.iter().flat_map(|u| [u[0], u[1]]).collect::<Vec<f32>>());
             }
@@ -711,7 +716,7 @@ fn scene_from(v: &Value) -> Result<Scene, KilnError> {
         m.sanitize();
         let color: Option<[f32; 3]> = o.get("color").and_then(|c| serde_json::from_value(c.clone()).ok());
         let shade = o.get("shade").and_then(|s| s.as_f64());
-        scene.objects.push((name.to_string(), Object { mesh: Arc::new(m), color, shade }));
+        scene.objects.push((name.to_string(), Object { mesh: Arc::new(m), color, shade, mat: o.get("material").map(crate::material::Material::from_json).unwrap_or_default() }));
     }
     for s in v.get("specs").and_then(|s| s.as_array()).into_iter().flatten() {
         if let (Some(n), Some(sp)) = (s.get("object").and_then(|n| n.as_str()), s.get("spec")) {

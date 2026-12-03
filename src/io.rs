@@ -11,6 +11,9 @@ pub struct Named<'a> {
     pub color: [f32; 3],
     /// Smooth shading angle; None exports flat normals.
     pub shade: Option<f64>,
+    /// True when the colour was set explicitly, so it tints a texture instead of being ignored.
+    pub tint: bool,
+    pub mat: Option<&'a crate::material::Material>,
 }
 
 pub struct Imported {
@@ -152,6 +155,9 @@ fn export_ply(objects: &[Named], y_up: bool) -> String {
 fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut meshes, mut nodes, mut materials) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut images: Vec<serde_json::Value> = vec![];
+    let mut tex_index: Vec<String> = vec![];
+    let mut emissive_ext = false;
     for o in objects {
         let (tris, cor, src) = o.mesh.triangulate_corners();
         if tris.is_empty() {
@@ -201,10 +207,59 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
             accessors.push(serde_json::json!({"bufferView": tv, "componentType": 5126, "count": count, "type": "VEC2"}));
             attributes["TEXCOORD_0"] = serde_json::json!(accessors.len() - 1);
         }
-        materials.push(serde_json::json!({
-            "name": o.name,
-            "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(o.color[0]), srgb_to_linear(o.color[1]), srgb_to_linear(o.color[2]), 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7}
-        }));
+        let mut pbr = serde_json::json!({"baseColorFactor": [srgb_to_linear(o.color[0]), srgb_to_linear(o.color[1]), srgb_to_linear(o.color[2]), 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7});
+        let mut material = serde_json::json!({"name": o.name});
+        if let Some(mt) = o.mat {
+            pbr["metallicFactor"] = serde_json::json!(mt.metallic);
+            pbr["roughnessFactor"] = serde_json::json!(mt.roughness);
+            pbr["baseColorFactor"][3] = serde_json::json!(mt.opacity);
+            if let (Some(t), true) = (&mt.texture, has_uv) {
+                // Each distinct image file is embedded once.
+                let key = t.path.clone();
+                let ti = match tex_index.iter().position(|k| *k == key) {
+                    Some(i) => i,
+                    None => {
+                        while bin.len() % 4 != 0 {
+                            bin.push(0);
+                        }
+                        let offset = bin.len();
+                        bin.extend_from_slice(&t.bytes);
+                        views.push(serde_json::json!({"buffer": 0, "byteOffset": offset, "byteLength": t.bytes.len()}));
+                        images.push(serde_json::json!({"bufferView": views.len() - 1, "mimeType": t.mime}));
+                        while bin.len() % 4 != 0 {
+                            bin.push(0);
+                        }
+                        tex_index.push(key);
+                        tex_index.len() - 1
+                    }
+                };
+                pbr["baseColorTexture"] = serde_json::json!({"index": ti});
+                // The texture carries the colour; the object's colour only tints it when set by hand.
+                if !o.tint {
+                    pbr["baseColorFactor"] = serde_json::json!([1.0, 1.0, 1.0, mt.opacity]);
+                }
+            }
+            if mt.glows() {
+                let k = mt.emission_strength.min(1.0);
+                material["emissiveFactor"] = serde_json::json!([srgb_to_linear(mt.emission[0]) * k, srgb_to_linear(mt.emission[1]) * k, srgb_to_linear(mt.emission[2]) * k]);
+                if mt.emission_strength > 1.0 {
+                    material["extensions"] = serde_json::json!({"KHR_materials_emissive_strength": {"emissiveStrength": mt.emission_strength}});
+                    material["emissiveFactor"] = serde_json::json!([srgb_to_linear(mt.emission[0]), srgb_to_linear(mt.emission[1]), srgb_to_linear(mt.emission[2])]);
+                    emissive_ext = true;
+                }
+            }
+            if mt.double_sided {
+                material["doubleSided"] = serde_json::json!(true);
+            }
+            if let (Some(c), true) = (mt.cutout, mt.texture.is_some()) {
+                material["alphaMode"] = serde_json::json!("MASK");
+                material["alphaCutoff"] = serde_json::json!(c);
+            } else if mt.translucent() {
+                material["alphaMode"] = serde_json::json!("BLEND");
+            }
+        }
+        material["pbrMetallicRoughness"] = pbr;
+        materials.push(material);
         meshes.push(serde_json::json!({
             "name": o.name,
             "primitives": [{"attributes": attributes, "material": materials.len() - 1, "mode": 4}]
@@ -221,6 +276,15 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
     if !meshes.is_empty() {
         doc["meshes"] = meshes.into();
         doc["materials"] = materials.into();
+        if !images.is_empty() {
+            let n = images.len();
+            doc["images"] = images.into();
+            doc["samplers"] = serde_json::json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]);
+            doc["textures"] = (0..n).map(|i| serde_json::json!({"source": i, "sampler": 0})).collect::<Vec<_>>().into();
+        }
+        if emissive_ext {
+            doc["extensionsUsed"] = serde_json::json!(["KHR_materials_emissive_strength"]);
+        }
         doc["accessors"] = accessors.into();
         doc["bufferViews"] = views.into();
         doc["buffers"] = serde_json::json!([{"byteLength": bin.len()}]);

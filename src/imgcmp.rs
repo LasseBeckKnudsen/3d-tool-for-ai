@@ -536,3 +536,301 @@ pub fn compare(pic: &Picture, reference: &Mask, model: &Mask, bands: usize) -> R
         img,
     ))
 }
+
+// ---------------------------------------------------------------- colour regions
+
+pub struct Region {
+    pub id: u16,
+    pub color: [u8; 3],
+    pub area: usize,
+    /// (x0, y0, x1, y1) in pixels, end exclusive.
+    pub bbox: (usize, usize, usize, usize),
+    pub centroid: (f64, f64),
+}
+
+pub struct Regions {
+    pub w: usize,
+    pub h: usize,
+    /// 0 is background; otherwise a region id.
+    pub label: Vec<u16>,
+    pub list: Vec<Region>,
+}
+
+impl Regions {
+    pub fn mask_of(&self, ids: &[u16]) -> Mask {
+        Mask { w: self.w, h: self.h, on: self.label.iter().map(|l| *l != 0 && ids.contains(l)).collect(), method: "region" }
+    }
+}
+
+/// Split the subject into areas of similar colour: blur, cluster the colours, take
+/// connected areas, then fold areas too small to matter into their biggest neighbour.
+/// Deterministic, so the same image and settings always give the same region ids.
+pub fn segment(p: &Picture, m: &Mask, k: usize, min_frac: f64) -> Regions {
+    let (w, h) = (p.w, p.h);
+    let n = w * h;
+    let fg: usize = m.on.iter().filter(|b| **b).count();
+    if fg == 0 {
+        return Regions { w, h, label: vec![0; n], list: vec![] };
+    }
+    // Masked box blur (two passes) so brush strokes and shading do not split regions.
+    let r = (w.max(h) / 170).max(1) as isize;
+    // Work in brightness + two colour axes, with brightness counted less, so that light
+    // and shadow on one material stay together while different hues split apart.
+    let mut col: Vec<[f32; 3]> = p
+        .px
+        .iter()
+        .map(|c| {
+            let (r, g, b) = (c[0] as f32, c[1] as f32, c[2] as f32);
+            [(r + g + b) / 3.0 * 0.45, (r - g) * 1.6, ((r + g) * 0.5 - b) * 1.6]
+        })
+        .collect();
+    for _ in 0..2 {
+        for horizontal in [true, false] {
+            let src = col.clone();
+            let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+            for o in 0..outer {
+                let at = |i: usize| if horizontal { o * w + i } else { i * w + o };
+                let (mut sum, mut cnt) = ([0f32; 3], 0f32);
+                let add = |i: isize, sign: f32, sum: &mut [f32; 3], cnt: &mut f32| {
+                    if i >= 0 && (i as usize) < inner && m.on[at(i as usize)] {
+                        let c = src[at(i as usize)];
+                        for q in 0..3 {
+                            sum[q] += sign * c[q];
+                        }
+                        *cnt += sign;
+                    }
+                };
+                for i in 0..=r.min(inner as isize - 1) {
+                    add(i, 1.0, &mut sum, &mut cnt);
+                }
+                for i in 0..inner as isize {
+                    let j = at(i as usize);
+                    if m.on[j] && cnt > 0.0 {
+                        col[j] = [sum[0] / cnt, sum[1] / cnt, sum[2] / cnt];
+                    }
+                    add(i + r + 1, 1.0, &mut sum, &mut cnt);
+                    add(i - r, -1.0, &mut sum, &mut cnt);
+                }
+            }
+        }
+    }
+    // k-means on a sample, seeded by farthest points.
+    let k = k.clamp(2, 24);
+    let stride = (fg / 30_000).max(1);
+    let sample: Vec<[f32; 3]> = (0..n).filter(|i| m.on[*i]).step_by(stride).map(|i| col[i]).collect();
+    let d2 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    let mean = {
+        let mut s = [0f32; 3];
+        for c in &sample {
+            for q in 0..3 {
+                s[q] += c[q];
+            }
+        }
+        [s[0] / sample.len() as f32, s[1] / sample.len() as f32, s[2] / sample.len() as f32]
+    };
+    let mut cents = vec![*sample.iter().max_by(|a, b| d2(**a, mean).total_cmp(&d2(**b, mean))).unwrap()];
+    while cents.len() < k {
+        let far = sample.iter().max_by(|a, b| {
+            let da = cents.iter().map(|c| d2(**a, *c)).fold(f32::INFINITY, f32::min);
+            let db = cents.iter().map(|c| d2(**b, *c)).fold(f32::INFINITY, f32::min);
+            da.total_cmp(&db)
+        });
+        cents.push(*far.unwrap());
+    }
+    let nearest = |c: [f32; 3], cents: &[[f32; 3]]| (0..cents.len()).min_by(|a, b| d2(c, cents[*a]).total_cmp(&d2(c, cents[*b]))).unwrap();
+    for _ in 0..14 {
+        let mut sum = vec![[0f32; 3]; k];
+        let mut cnt = vec![0f32; k];
+        for c in &sample {
+            let j = nearest(*c, &cents);
+            for q in 0..3 {
+                sum[j][q] += c[q];
+            }
+            cnt[j] += 1.0;
+        }
+        for j in 0..k {
+            if cnt[j] > 0.0 {
+                cents[j] = [sum[j][0] / cnt[j], sum[j][1] / cnt[j], sum[j][2] / cnt[j]];
+            }
+        }
+    }
+    let cluster: Vec<u8> = (0..n).map(|i| if m.on[i] { nearest(col[i], &cents) as u8 } else { 255 }).collect();
+    // Connected areas of one cluster.
+    let mut comp = vec![u32::MAX; n];
+    let mut sizes: Vec<usize> = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..n {
+        if !m.on[start] || comp[start] != u32::MAX {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut size = 0;
+        comp[start] = id;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            size += 1;
+            let (x, y) = (i % w, i / w);
+            let mut go = |j: usize| {
+                if m.on[j] && comp[j] == u32::MAX && cluster[j] == cluster[start] {
+                    comp[j] = id;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                go(i - 1);
+            }
+            if x + 1 < w {
+                go(i + 1);
+            }
+            if y > 0 {
+                go(i - w);
+            }
+            if y + 1 < h {
+                go(i + w);
+            }
+        }
+        sizes.push(size);
+    }
+    // Shared border lengths between areas.
+    let mut border: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if comp[i] == u32::MAX {
+                continue;
+            }
+            for j in [if x + 1 < w { Some(i + 1) } else { None }, if y + 1 < h { Some(i + w) } else { None }].into_iter().flatten() {
+                if comp[j] != u32::MAX && comp[j] != comp[i] {
+                    let key = (comp[i].min(comp[j]), comp[i].max(comp[j]));
+                    *border.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let mut adj: Vec<Vec<(u32, usize)>> = vec![Vec::new(); sizes.len()];
+    for (&(a, b), &len) in &border {
+        adj[a as usize].push((b, len));
+        adj[b as usize].push((a, len));
+    }
+    let mut parent: Vec<u32> = (0..sizes.len() as u32).collect();
+    fn find(p: &mut Vec<u32>, mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            p[x as usize] = p[p[x as usize] as usize];
+            x = p[x as usize];
+        }
+        x
+    }
+    let min_area = ((fg as f64 * min_frac) as usize).max(4);
+    let mut total = sizes.clone();
+    let mut order: Vec<u32> = (0..sizes.len() as u32).collect();
+    order.sort_by_key(|c| (sizes[*c as usize], *c));
+    for c in order {
+        let rc = find(&mut parent, c);
+        if total[rc as usize] >= min_area {
+            continue;
+        }
+        // Fold into the neighbour it shares the longest border with.
+        let mut best: std::collections::BTreeMap<u32, usize> = Default::default();
+        for &(nb, len) in &adj[c as usize] {
+            let rn = find(&mut parent, nb);
+            if rn != rc {
+                *best.entry(rn).or_insert(0) += len;
+            }
+        }
+        if let Some((&to, _)) = best.iter().max_by_key(|(id, len)| (**len, std::cmp::Reverse(**id))) {
+            parent[rc as usize] = to;
+            total[to as usize] += total[rc as usize];
+            let moved = std::mem::take(&mut adj[c as usize]);
+            adj[to as usize].extend(moved);
+        }
+    }
+    // Number the surviving areas by size, biggest first.
+    let mut roots: Vec<u32> = (0..sizes.len() as u32).filter(|c| find(&mut parent, *c) == *c).collect();
+    roots.sort_by_key(|c| (std::cmp::Reverse(total[*c as usize]), *c));
+    roots.truncate(60);
+    let mut id_of = vec![0u16; sizes.len()];
+    for (i, r) in roots.iter().enumerate() {
+        id_of[*r as usize] = i as u16 + 1;
+    }
+    let mut label = vec![0u16; n];
+    let mut acc = vec![([0f64; 3], 0usize, (usize::MAX, usize::MAX, 0usize, 0usize), (0f64, 0f64)); roots.len() + 1];
+    for i in 0..n {
+        if comp[i] == u32::MAX {
+            continue;
+        }
+        let id = id_of[find(&mut parent, comp[i]) as usize];
+        label[i] = id;
+        if id == 0 {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let a = &mut acc[id as usize];
+        for q in 0..3 {
+            a.0[q] += p.px[i][q] as f64;
+        }
+        a.1 += 1;
+        a.2 = (a.2.0.min(x), a.2.1.min(y), a.2.2.max(x + 1), a.2.3.max(y + 1));
+        a.3 = (a.3.0 + x as f64, a.3.1 + y as f64);
+    }
+    let list = (1..acc.len())
+        .filter(|i| acc[*i].1 > 0)
+        .map(|i| {
+            let a = &acc[i];
+            let c = a.1 as f64;
+            Region { id: i as u16, color: [(a.0[0] / c) as u8, (a.0[1] / c) as u8, (a.0[2] / c) as u8], area: a.1, bbox: a.2, centroid: (a.3.0 / c, a.3.1 / c) }
+        })
+        .collect();
+    Regions { w, h, label, list }
+}
+
+/// Picture of the regions: each filled with its average colour, outlined, with its id.
+pub fn region_map(rg: &Regions, max_side: usize) -> Image {
+    let scale = (max_side as f64 / rg.w.max(rg.h) as f64).min(1.0);
+    let (w, h) = (((rg.w as f64 * scale) as usize).max(1), ((rg.h as f64 * scale) as usize).max(1));
+    let mut img = Image::new(w as u32, h as u32, [245, 245, 245]);
+    let at = |x: usize, y: usize| rg.label[((y as f64 / scale) as usize).min(rg.h - 1) * rg.w + ((x as f64 / scale) as usize).min(rg.w - 1)];
+    for y in 0..h {
+        for x in 0..w {
+            let l = at(x, y);
+            if l == 0 {
+                continue;
+            }
+            let edge = (x + 1 < w && at(x + 1, y) != l) || (y + 1 < h && at(x, y + 1) != l) || (x > 0 && at(x - 1, y) != l) || (y > 0 && at(x, y - 1) != l);
+            let c = rg.list.iter().find(|r| r.id == l).map_or([128; 3], |r| r.color);
+            img.put(x as i32, y as i32, if edge { [20, 20, 24] } else { c });
+        }
+    }
+    for r in &rg.list {
+        let (cx, cy) = ((r.centroid.0 * scale) as i32, (r.centroid.1 * scale) as i32);
+        let text = r.id.to_string();
+        let tw = text.len() as i32 * 12;
+        for yy in cy - 9..cy + 9 {
+            for xx in cx - tw / 2 - 3..cx + tw / 2 + 3 {
+                img.put(xx, yy, [255, 255, 255]);
+            }
+        }
+        img.text(cx - tw / 2, cy - 7, &text, 2, [0, 0, 0]);
+    }
+    img
+}
+
+/// Height field that puffs a flat shape up like a balloon. Solves ∇²u = -4 inside the
+/// shape with u = 0 on its edge; sqrt(u) is then a half-circle across a round blob and a
+/// rounded ridge along a limb. Returns half-thickness in cells for a w × h grid.
+pub fn puff(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let mut u = vec![0f32; w * h];
+    let omega = 2.0 / (1.0 + (std::f32::consts::PI / w.max(h) as f32).sin());
+    let sweeps = (w.max(h) * 3).clamp(60, 900);
+    for _ in 0..sweeps {
+        for y in 1..h.saturating_sub(1) {
+            for x in 1..w - 1 {
+                let i = y * w + x;
+                if inside[i] {
+                    let gs = (u[i - 1] + u[i + 1] + u[i - w] + u[i + w] + 4.0) * 0.25;
+                    u[i] += omega * (gs - u[i]);
+                }
+            }
+        }
+    }
+    u.iter().map(|v| v.max(0.0).sqrt()).collect()
+}

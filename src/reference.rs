@@ -57,6 +57,8 @@ const ERRORS: &[(&str, &str)] = &[
     ("E_TOO_BIG", "The result would exceed 4 million faces."),
     ("E_IO", "A file could not be read, written or parsed."),
     ("E_NOTHING_TO_UNDO", "The operation log is empty."),
+    ("E_REPEAT", "A pass of a repeat failed. Nothing from the repeat was applied; the message names the pass and step."),
+    ("E_NO_UVS", "A texture needs UVs and the object has none. Unwrap first, or use project_texture."),
     ("E_RECIPE", "A recipe step failed. Nothing from the recipe was applied; the message names the step."),
 ];
 
@@ -87,7 +89,7 @@ pub fn html() -> String {
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>{nops}</b> operations</li><li><b>{ntools}</b> MCP tools</li><li><b>{ncli}</b> CLI commands</li><li><b>4</b> file formats</li><li><b>13</b> issue checks</li>
+<li><b>{nops}</b> operations</li><li><b>{ntools}</b> MCP tools</li><li><b>{ncli}</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -146,6 +148,9 @@ pub fn html() -> String {
 <tr><td>Normals</td><td>Flat by default. Smooth shading with an angle limit so curved parts look round and hard edges stay crisp. Used in renders and written to GLB and OBJ.</td><td><code>shade</code>, <code>recalc_normals</code>, <code>flip</code>, render mode <code>normals</code></td></tr>
 <tr><td>UV mapping</td><td>Five unwrap methods with quality numbers (islands, coverage, area distortion), a checker preview on the model and a layout picture in texture space. UVs are written to GLB and OBJ and read from OBJ.</td><td><code>unwrap</code>, <code>uv_layout</code>, render mode <code>uv</code></td></tr>
 <tr><td>Optimisation</td><td>Four reduction methods. <code>optimize</code> runs them all, measures each against the original (deviation, volume, watertightness, issues), and by default only reports, so the agent decides. It can then apply one in place or keep it as a second object next to the original. Voxel remesh fuses overlapping shells into one clean skin.</td><td><code>optimize</code>, <code>decimate</code>, <code>remesh</code>, <code>quads</code>, <code>merge_coplanar</code>, <code>compare</code></td></tr>
+<tr><td>Materials and textures</td><td>Glow, see-through, two-sided faces, metal and roughness per object. Image textures through UVs with transparent cut-outs, a small shape painter for cards and decals, and projection of a picture straight onto a model. Shown in previews and written into GLB with the image embedded.</td><td><code>material</code>, <code>draw_texture</code>, <code>project_texture</code></td></tr>
+<tr><td>Shapes from a picture</td><td>Split a reference image into its colour areas with position and size in model units, and puff an outline or any area into a rounded solid. Two operations give a textured base that matches the picture from the front.</td><td><code>segment</code>, <code>trace</code> (inflate, parts, region)</td></tr>
+<tr><td>Less typing, fewer calls</td><td>Loops with a counter and arithmetic, copies scattered over a surface, tapered tubes, a one-line-per-operation help text, short output for long batches, a preview with the reference beside it, and an export that merges same-looking objects and reports triangles, size and ground contact.</td><td><code>repeat</code>, <code>scatter</code>, <code>tube</code> radii, <code>kiln ops</code>, <code>render</code> beside, <code>export</code> merge</td></tr>
 <tr><td>Reference images</td><td>Measure a picture's proportions, trace its outline into a prism or a lathe, carve a solid from front, side and top views, and score the model's outline against the picture with an overlay that shows where it differs.</td><td><code>reference_info</code>, <code>trace</code>, <code>carve</code>, <code>reference</code></td></tr>
 <tr><td>Seeing more</td><td>Preview a face selection before using it, cut the model open, draw dimensions on the views, view depth, normals or outline only.</td><td><code>render</code> with <code>highlight</code>, <code>section</code>, <code>dimensions</code>, <code>mode</code>; <code>section</code></td></tr>
 <tr><td>Trying options</td><td>Run the same steps with several parameter values and get one picture with all results side by side, without touching the scene.</td><td><code>variants</code></td></tr>
@@ -383,7 +388,9 @@ flowchart TD
     // ---- limits
     h.push_str(r##"<section id="limits"><h2>Limits today</h2>
 <ul class="plain">
-<li><b>No textures or materials</b> beyond one colour per object. UVs are created and exported, but nothing paints or bakes onto them. No armatures or animation.</li>
+<li><b>Materials</b> are one per object, with one base-colour texture. No normal or roughness maps, no painting on the model, no baking. No armatures or animation.</li>
+<li><b>Projected textures</b> are right from the side they were projected from; the far side is mirrored and the rim is streaked. <b>Inflated shapes</b> are symmetric front to back and their thickness is a guess from the outline.</li>
+<li><b>Colour areas</b> from <code>segment</code> follow colour, not meaning: shading can split one garment and similar colours can merge two.</li>
 <li><b>UVs</b> are dropped by any operation that changes topology (the result says so), so unwrap last. Islands are packed in rows, not nested tightly. UVs are imported from OBJ only.</li>
 <li><b>Reference images</b> are compared by outline only, from the six axis views, and need a plain or transparent background. Perspective photos give rough proportions at best. <code>trace</code> ignores enclosed openings; <code>carve</code> cannot see hollows that no outline shows.</li>
 <li><b>Voxel remesh</b> rounds sharp edges and loses detail smaller than a voxel. Pinched spots thinner than a voxel are filled.</li>

@@ -382,7 +382,7 @@ pub fn prism(points: &[(f64, f64)], height: f64) -> Mesh {
 }
 
 /// Sweep a circle of `radius` along a polyline to make a tube (pipes, handles, limbs).
-pub fn tube(path: &[V3], radius: f64, segments: u32, closed: bool, caps: bool) -> Mesh {
+pub fn tube(path: &[V3], radii: &[f64], segments: u32, closed: bool, caps: bool) -> Mesh {
     let seg = segments.max(3);
     let n = path.len();
     let mut m = Mesh::new();
@@ -411,7 +411,7 @@ pub fn tube(path: &[V3], radius: f64, segments: u32, closed: bool, caps: bool) -
         // Widen the ring at corners so the tube keeps its radius through bends.
         for s in 0..seg {
             let a = TAU * s as f64 / seg as f64;
-            m.add_vert(path[i] + (normal * a.cos() + binormal * a.sin()) * radius);
+            m.add_vert(path[i] + (normal * a.cos() + binormal * a.sin()) * radii[i.min(radii.len() - 1)]);
         }
         prev_t = t;
     }

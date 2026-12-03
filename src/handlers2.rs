@@ -27,7 +27,7 @@ fn plain_objects<'a>(s: &'a Session, names: &[String]) -> Result<Vec<RenderObjec
     for n in names {
         let i = s.scene.index(n).ok_or_else(|| s.not_found(n))?;
         let o = &s.scene.objects[i].1;
-        objs.push(RenderObject { mesh: &o.mesh, color: s.scene.color_of(i), flagged_edges: &[], flagged_faces: &[], shade: o.shade, face_colors: None });
+        objs.push(RenderObject { mesh: &o.mesh, color: s.scene.color_of(i), flagged_edges: &[], flagged_faces: &[], shade: o.shade, face_colors: None, mat: Some(&o.mat), tint: o.mat.tint });
     }
     Ok(objs)
 }
@@ -550,7 +550,7 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
                     .iter()
                     .enumerate()
                     .filter(|(_, (n, _))| only.as_ref().map_or(true, |l| l.contains(n)))
-                    .map(|(j, (_, o))| RenderObject { mesh: &o.mesh, color: sc.color_of(j), flagged_edges: &[], flagged_faces: &[], shade: o.shade, face_colors: None })
+                    .map(|(j, (_, o))| RenderObject { mesh: &o.mesh, color: sc.color_of(j), flagged_edges: &[], flagged_faces: &[], shade: o.shade, face_colors: None, mat: Some(&o.mat), tint: o.mat.tint })
                     .collect();
                 let opts = RenderOpts { views: views.clone(), size, frame, labels: views.len() > 1, axes: false, issues: false, ..Default::default() };
                 cells.push((render::render(&objs, &opts), label));
@@ -829,6 +829,12 @@ pub fn op_reference(s: &mut Session, a: &Args) -> R {
 }
 
 pub fn op_trace(s: &mut Session, a: &Args) -> R {
+    if a.str("mode")? == Some("inflate") || a.has("region") || a.bool_or("parts", false)? {
+        if let Some(m) = a.str("mode")?.filter(|m| *m != "inflate") {
+            return Err(err("E_PARAM", format!("trace: regions and parts are built in \"inflate\" mode, not \"{m}\"")));
+        }
+        return crate::handlers3::trace_inflate(s, a);
+    }
     let pic = read_picture(s, a.op, a.str_req("image")?)?;
     let mask = imgcmp::mask(&pic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
     let height = a.pos("height", 1.0)?;
@@ -876,7 +882,7 @@ pub fn op_trace(s: &mut Session, a: &Args) -> R {
             v["note"] = json!("the profile is half the subject's width at each height, revolved around Z into a solid. `profile` lists the [radius, z] points: edit them and rebuild with `lathe`, for example to hollow it out");
             Ok(v)
         }
-        o => Err(err("E_PARAM", format!("trace: mode must be \"prism\" (extrude the outline) or \"lathe\" (revolve the profile), got \"{o}\""))),
+        o => Err(err("E_PARAM", format!("trace: mode must be \"prism\" (extrude the outline), \"lathe\" (revolve the profile) or \"inflate\" (puff the outline into a rounded solid), got \"{o}\""))),
     }
 }
 

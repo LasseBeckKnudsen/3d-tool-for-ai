@@ -81,6 +81,9 @@ pub struct RenderObject<'a> {
     pub shade: Option<f64>,
     /// Per-face colour override (selection highlight, face names).
     pub face_colors: Option<Vec<[f32; 3]>>,
+    pub mat: Option<&'a crate::material::Material>,
+    /// True when the colour was set by hand, so it tints a texture.
+    pub tint: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -290,7 +293,9 @@ fn glyph(c: char) -> [u8; 7] {
 }
 
 /// Per-triangle shading inputs.
-struct Frag {
+struct Frag<'a> {
+    /// False when an overlay colour (issue, highlight, back face) replaces the texture.
+    textured: bool,
     base: [f32; 3],
     id: u32,
     back: bool,
@@ -300,6 +305,11 @@ struct Frag {
     fill: [f32; 3],
     eye: [f32; 3],
     has_uv: bool,
+    tex: Option<&'a crate::material::Texture>,
+    tint: bool,
+    cutout: f32,
+    opacity: f32,
+    glow: [f32; 3],
 }
 
 struct Target {
@@ -335,7 +345,7 @@ impl Target {
 
     /// `p` is screen x, y and depth; `n` world shading normals; `uv` texture coordinates;
     /// `clip` the signed distance to the cut plane (positive is removed).
-    fn tri(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], uv: [[f32; 2]; 3], clip: [f32; 3], fr: &Frag) {
+    fn tri(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], uv: [[f32; 2]; 3], clip: [f32; 3], fr: &Frag<'_>) {
         if clip[0] > 0.0 && clip[1] > 0.0 && clip[2] > 0.0 {
             return;
         }
@@ -365,6 +375,28 @@ impl Target {
                 let z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
                 let i = y as usize * self.w + x as usize;
                 if z <= self.depth[i] {
+                    continue;
+                }
+                // Texture colour, with transparent texels cut away before anything is written.
+                let mut base = fr.base;
+                if let (Some(tx), true) = (fr.tex, fr.has_uv && !fr.cut) {
+                    let (u, v) = (w0 * uv[0][0] + w1 * uv[1][0] + w2 * uv[2][0], w0 * uv[0][1] + w1 * uv[1][1] + w2 * uv[2][1]);
+                    let c = tx.sample(u, v);
+                    if c[3] < fr.cutout {
+                        continue;
+                    }
+                    if fr.textured {
+                        base = if fr.tint { [c[0] * base[0], c[1] * base[1], c[2] * base[2]] } else { [c[0], c[1], c[2]] };
+                    }
+                }
+                if fr.opacity < 1.0 && !fr.cut && fr.mode == Mode::Shaded {
+                    // See-through surfaces tint what is behind them and leave depth alone.
+                    let nn = if fr.back { [-n[0][0], -n[0][1], -n[0][2]] } else { n[0] };
+                    let light = (0.34 + 0.58 * dot3(nn, fr.key).max(0.0) + 0.16 * dot3(nn, fr.fill).max(0.0)).min(1.25);
+                    let (a, c) = (fr.opacity, &mut self.color[i]);
+                    for k in 0..3 {
+                        c[k] = c[k] * (1.0 - a) + (base[k] * light + fr.glow[k]).min(1.0) * a;
+                    }
                     continue;
                 }
                 self.depth[i] = z;
@@ -399,7 +431,7 @@ impl Target {
                         let c = if check { [0.92, 0.92, 0.92] } else { [0.25 + 0.5 * fu, 0.30, 0.25 + 0.5 * fv] };
                         [(c[0] * light).min(1.0), (c[1] * light).min(1.0), (c[2] * light).min(1.0)]
                     }
-                    _ => [(fr.base[0] * light).min(1.0), (fr.base[1] * light).min(1.0), (fr.base[2] * light).min(1.0)],
+                    _ => [(base[0] * light + fr.glow[0]).min(1.0), (base[1] * light + fr.glow[1]).min(1.0), (base[2] * light + fr.glow[2]).min(1.0)],
                 };
             }
         }
@@ -518,8 +550,13 @@ pub fn render(objects: &[RenderObject], opt: &RenderOpts) -> Image {
         let key = f3((right * -0.45 + up * 0.75 + d * 0.55).normalize());
         let fill = f3((right * 0.7 + up * 0.1 + d * 0.5).normalize());
 
-        for (oi, o) in objects.iter().enumerate() {
+        // Solid objects first, then see-through ones over them.
+        let mut order: Vec<usize> = (0..objects.len()).collect();
+        order.sort_by_key(|&i| objects[i].mat.map_or(false, |m| m.translucent()));
+        for oi in order {
+            let o = &objects[oi];
             let (m, pr) = (o.mesh, &preps[oi]);
+            let two_sided = o.mat.map_or(false, |m| m.double_sided);
             let flagged: std::collections::HashSet<u32> = if opt.issues { o.flagged_faces.iter().copied().collect() } else { Default::default() };
             let has_uv = m.has_uvs();
             for ((tr, co), &f) in pr.tris.iter().zip(&pr.cor).zip(&pr.src) {
@@ -529,14 +566,28 @@ pub fn render(objects: &[RenderObject], opt: &RenderOpts) -> Image {
                 }
                 let nrm = pr.fnorm[f as usize];
                 let back = nrm.dot(d) < -1e-9;
-                let base = if back {
+                if back && !two_sided && o.mat.map_or(false, |m| m.translucent()) {
+                    continue;
+                }
+                let mut textured = false;
+                let base = if back && !two_sided {
                     [0.95, 0.25, 0.75]
                 } else if flagged.contains(&f) {
                     [0.95, 0.35, 0.30]
                 } else if let Some(fc) = &o.face_colors {
                     fc[f as usize]
                 } else {
+                    textured = true;
                     o.color
+                };
+                let mt = o.mat;
+                let tex = mt.and_then(|m| m.texture.as_deref());
+                let glow = match mt {
+                    Some(m) if m.glows() && textured && opt.mode == Mode::Shaded => {
+                        let k = m.emission_strength.min(1.0);
+                        [m.emission[0] * k, m.emission[1] * k, m.emission[2] * k]
+                    }
+                    _ => [0.0; 3],
                 };
                 let ns = match &pr.cn {
                     Some(cn) => [f3(cn[co[0] as usize]), f3(cn[co[1] as usize]), f3(cn[co[2] as usize])],
@@ -547,7 +598,10 @@ pub fn render(objects: &[RenderObject], opt: &RenderOpts) -> Image {
                     Some((pt, nn)) => [(ps[0] - pt).dot(nn) as f32, (ps[1] - pt).dot(nn) as f32, (ps[2] - pt).dot(nn) as f32],
                     None => [-1.0; 3],
                 };
-                let fr = Frag { base, id: oi as u32 + 1, back, mode: opt.mode, cut: back && opt.section.is_some(), key, fill, eye: f3(d), has_uv };
+                let fr = Frag {
+                    textured: textured && opt.mode == Mode::Shaded, base, id: oi as u32 + 1, back, mode: opt.mode, cut: back && opt.section.is_some(), key, fill, eye: f3(d), has_uv,
+                    tex, tint: o.tint, cutout: mt.and_then(|m| m.cutout).filter(|_| tex.is_some()).unwrap_or(-1.0), opacity: mt.map_or(1.0, |m| m.opacity), glow,
+                };
                 t.tri([proj(ps[0]), proj(ps[1]), proj(ps[2])], ns, uv, clip, &fr);
             }
         }

@@ -99,7 +99,7 @@ footer { padding-block: 0 2.5rem; }
 <h1>Kiln</h1>
 <p class="lede">A headless 3D modeling tool built for AI agents. There is no window and no viewport: an agent sends JSON operations, and gets back JSON results, a health check on every change, and rendered previews it can look at.</p>
 <ul class="facts">
-<li><b>79</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>13</b> issue checks</li>
+<li><b>85</b> operations</li><li><b>8</b> MCP tools</li><li><b>9</b> CLI commands</li><li><b>4</b> file formats</li><li><b>14</b> issue checks</li>
 </ul>
 <nav class="toc" aria-label="Sections"><a href="#loop">How it works</a><a href="#features">Features</a><a href="#mcp">MCP tools</a><a href="#cli">CLI</a><a href="#ops">Operations</a><a href="#selection">Selection</a><a href="#verify">Verification</a><a href="#files">Files</a><a href="#arch">Architecture</a><a href="#limits">Limits</a></nav>
 </div></header>
@@ -145,6 +145,9 @@ footer { padding-block: 0 2.5rem; }
 <tr><td>Normals</td><td>Flat by default. Smooth shading with an angle limit so curved parts look round and hard edges stay crisp. Used in renders and written to GLB and OBJ.</td><td><code>shade</code>, <code>recalc_normals</code>, <code>flip</code>, render mode <code>normals</code></td></tr>
 <tr><td>UV mapping</td><td>Five unwrap methods with quality numbers (islands, coverage, area distortion), a checker preview on the model and a layout picture in texture space. UVs are written to GLB and OBJ and read from OBJ.</td><td><code>unwrap</code>, <code>uv_layout</code>, render mode <code>uv</code></td></tr>
 <tr><td>Optimisation</td><td>Four reduction methods. <code>optimize</code> runs them all, measures each against the original (deviation, volume, watertightness, issues), and by default only reports, so the agent decides. It can then apply one in place or keep it as a second object next to the original. Voxel remesh fuses overlapping shells into one clean skin.</td><td><code>optimize</code>, <code>decimate</code>, <code>remesh</code>, <code>quads</code>, <code>merge_coplanar</code>, <code>compare</code></td></tr>
+<tr><td>Materials and textures</td><td>Glow, see-through, two-sided faces, metal and roughness per object. Image textures through UVs with transparent cut-outs, a small shape painter for cards and decals, and projection of a picture straight onto a model. Shown in previews and written into GLB with the image embedded.</td><td><code>material</code>, <code>draw_texture</code>, <code>project_texture</code></td></tr>
+<tr><td>Shapes from a picture</td><td>Split a reference image into its colour areas with position and size in model units, and puff an outline or any area into a rounded solid. Two operations give a textured base that matches the picture from the front.</td><td><code>segment</code>, <code>trace</code> (inflate, parts, region)</td></tr>
+<tr><td>Less typing, fewer calls</td><td>Loops with a counter and arithmetic, copies scattered over a surface, tapered tubes, a one-line-per-operation help text, short output for long batches, a preview with the reference beside it, and an export that merges same-looking objects and reports triangles, size and ground contact.</td><td><code>repeat</code>, <code>scatter</code>, <code>tube</code> radii, <code>kiln ops</code>, <code>render</code> beside, <code>export</code> merge</td></tr>
 <tr><td>Reference images</td><td>Measure a picture's proportions, trace its outline into a prism or a lathe, carve a solid from front, side and top views, and score the model's outline against the picture with an overlay that shows where it differs.</td><td><code>reference_info</code>, <code>trace</code>, <code>carve</code>, <code>reference</code></td></tr>
 <tr><td>Seeing more</td><td>Preview a face selection before using it, cut the model open, draw dimensions on the views, view depth, normals or outline only.</td><td><code>render</code> with <code>highlight</code>, <code>section</code>, <code>dimensions</code>, <code>mode</code>; <code>section</code></td></tr>
 <tr><td>Trying options</td><td>Run the same steps with several parameter values and get one picture with all results side by side, without touching the scene.</td><td><code>variants</code></td></tr>
@@ -200,9 +203,9 @@ footer { padding-block: 0 2.5rem; }
           {"op":"render"},{"op":"export","path":"body.glb"}]'</code></pre>
 </section>
 <section id="ops"><h2>Operations</h2>
-<p>All 79 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
+<p>All 85 operations, generated from the table the binary validates against. An operation is a JSON object: <code>{"op": name, ...parameters}</code>. Open one for its parameters and a working example.</p>
 <div class="filter"><label for="opfilter">Filter operations</label><input id="opfilter" type="search" placeholder="extrude, hole, mirror…" autocomplete="off"><span id="opcount" class="small"></span></div>
-<div class="group" data-group><h3>Create <span class="count">15</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
+<div class="group" data-group><h3>Create <span class="count">16</span></h3><p class="small">Make new objects. Every create operation also takes the placement parameters listed under it.</p>
 <details class="op" data-op="box box centred on the origin."><summary><code class="opname">box</code><span class="sig">size, segments</span><span class="sum">Box centred on the origin.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>size</code></td><td>number|vec3</td><td><code>1</code></td><td>Edge length, or [x, y, z] sizes.</td></tr>
@@ -286,10 +289,11 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;lathe&quot;,&quot;name&quot;:&quot;vase&quot;,&quot;profile&quot;:[[0,0],[0.5,0],[0.7,0.8],[0.3,1.6],[0.4,1.8]],&quot;segments&quot;:48}</code></pre></details>
-<details class="op" data-op="tube round tube that follows a path of 3d points: pipes, handles, cables, limbs."><summary><code class="opname">tube</code><span class="sig"><b>path</b>, radius, segments, smooth, closed, caps</span><span class="sum">Round tube that follows a path of 3D points: pipes, handles, cables, limbs.</span></summary>
+<details class="op" data-op="tube round tube that follows a path of 3d points: pipes, handles, cables, limbs."><summary><code class="opname">tube</code><span class="sig"><b>path</b>, radius, radii, segments, smooth, closed, caps</span><span class="sum">Round tube that follows a path of 3D points: pipes, handles, cables, limbs.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>path</code></td><td>[[x,y,z],...]</td><td><span class="req">required</span></td><td>Centre line points.</td></tr>
 <tr><td><code>radius</code></td><td>number</td><td><code>0.1</code></td><td>Tube radius.</td></tr>
+<tr><td><code>radii</code></td><td>number[]</td><td><code>none</code></td><td>Radius along the path instead of one radius, e.g. [0.2, 0.05] tapers from start to end and [0.1, 0.16, 0.08] swells in the middle. Limbs, branches, horns, tails.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Divisions around the tube.</td></tr>
 <tr><td><code>smooth</code></td><td>integer</td><td><code>0</code></td><td>Rounds the path corners; each level doubles the path points (0 to 5).</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the last point back to the first.</td></tr>
@@ -311,12 +315,20 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;hull&quot;,&quot;objects&quot;:[&quot;ball_a&quot;,&quot;ball_b&quot;],&quot;name&quot;:&quot;blend&quot;}</code></pre></details>
-<details class="op" data-op="trace turn a reference image into a starting shape. the subject's outline is traced and either extruded (prism) or revolved (lathe). returns the traced points so they can be edited and rebuilt."><summary><code class="opname">trace</code><span class="sig"><b>image</b>, mode, height, depth, segments, detail, max_points, threshold</span><span class="sum">Turn a reference image into a starting shape. The subject's outline is traced and either extruded (prism) or revolved (lathe). Returns the traced points so they can be edited and rebuilt.</span></summary>
+<details class="op" data-op="trace turn a reference image into a starting shape: extrude its outline (prism), revolve it (lathe), or puff it into a rounded solid (inflate), whole or split into coloured parts."><summary><code class="opname">trace</code><span class="sig"><b>image</b>, mode, parts, region, colors, min_area, puff, shared_body, resolution, smooth, height, depth, segments, detail, max_points, threshold</span><span class="sum">Turn a reference image into a starting shape: extrude its outline (prism), revolve it (lathe), or puff it into a rounded solid (inflate), whole or split into coloured parts.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>image</code></td><td>string</td><td><span class="req">required</span></td><td>PNG or JPEG showing the subject straight on, against a plain or transparent background.</td></tr>
-<tr><td><code>mode</code></td><td>string</td><td><code>prism</code></td><td>prism: extrude the outline, standing upright facing the front view. lathe: revolve half the width at each height around Z (round, symmetric objects).</td></tr>
+<tr><td><code>mode</code></td><td>string</td><td><code>prism</code></td><td>prism: extrude the outline, standing upright facing the front view. lathe: revolve half the width at each height around Z (round, symmetric objects). inflate: puff the outline up into a rounded solid, thick where it is wide and thin where it is narrow (characters, animals, plants, anything organic).</td></tr>
+<tr><td><code>parts</code></td><td>boolean</td><td><code>false</code></td><td>Inflate only: build every colour area of the picture (see `segment`) as its own coloured object, in place. Objects are named &lt;name&gt;_&lt;region&gt;.</td></tr>
+<tr><td><code>region</code></td><td>integer|integer[]</td><td><code>none</code></td><td>Inflate only: build just these colour areas from `segment`, as one object.</td></tr>
+<tr><td><code>colors</code></td><td>integer</td><td><code>6</code></td><td>Colour areas to look for; use the same value as in `segment`.</td></tr>
+<tr><td><code>min_area</code></td><td>number</td><td><code>0.012</code></td><td>As in `segment`.</td></tr>
+<tr><td><code>puff</code></td><td>number</td><td><code>1</code></td><td>Inflate only: thickness multiplier.</td></tr>
+<tr><td><code>shared_body</code></td><td>boolean</td><td><code>true with parts</code></td><td>Inflate only: thickness comes from the whole subject's outline, so parts join into one smooth body. False puffs each area on its own.</td></tr>
+<tr><td><code>resolution</code></td><td>integer</td><td><code>90</code></td><td>Inflate only: grid cells along the longest side (24 to 260). Higher follows the outline more closely and makes more triangles.</td></tr>
+<tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Inflate only: smoothing passes.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Height of the result; the width follows the image's proportions.</td></tr>
-<tr><td><code>depth</code></td><td>number</td><td><code>height * 0.2</code></td><td>Thickness along Y (prism only).</td></tr>
+<tr><td><code>depth</code></td><td>number</td><td><code>height * 0.2</code></td><td>Thickness along Y for prism; for inflate, an upper limit on the thickness (default none).</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>48</code></td><td>Divisions around the axis (lathe only).</td></tr>
 <tr><td><code>detail</code></td><td>number</td><td><code>0.008</code></td><td>How closely to follow the outline, as a fraction of its size. Smaller keeps more points.</td></tr>
 <tr><td><code>max_points</code></td><td>integer</td><td><code>160</code></td><td>Upper limit on outline points (prism only).</td></tr>
@@ -324,6 +336,24 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;trace&quot;,&quot;image&quot;:&quot;vase.png&quot;,&quot;mode&quot;:&quot;lathe&quot;,&quot;height&quot;:0.3,&quot;name&quot;:&quot;vase&quot;}</code></pre></details>
+<details class="op" data-op="scatter spread copies of one object over the surface of another: leaves on a canopy, tiles on a roof, stones, rivets, grass. the copies become one object."><summary><code class="opname">scatter</code><span class="sig"><b>object</b>, <b>on</b>, count, faces, scale, align, spin, tilt, droop, offset, seed, keep_source, name, replace</span><span class="sum">Spread copies of one object over the surface of another: leaves on a canopy, tiles on a roof, stones, rivets, grass. The copies become one object.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Object to copy. Model it at the origin with its base at z = 0 and its outward side along +Z. It is removed unless keep_source is set.</td></tr>
+<tr><td><code>on</code></td><td>string</td><td><span class="req">required</span></td><td>Object whose surface receives the copies. It is not changed.</td></tr>
+<tr><td><code>count</code></td><td>integer</td><td><code>100</code></td><td>Number of copies.</td></tr>
+<tr><td><code>faces</code></td><td>selection</td><td><code>all</code></td><td>Limit the copies to part of the target, e.g. &quot;top&quot; or {&quot;normal&quot;: [0,0,1], &quot;tolerance&quot;: 60}.</td></tr>
+<tr><td><code>scale</code></td><td>number|[min,max]</td><td><code>1</code></td><td>Size of each copy, or a range to pick from.</td></tr>
+<tr><td><code>align</code></td><td>string</td><td><code>normal</code></td><td>normal: each copy's +Z follows the surface. up: copies stay upright. random: any direction.</td></tr>
+<tr><td><code>spin</code></td><td>number</td><td><code>360</code></td><td>Random turn about the copy's own Z, in degrees of total range. 0 keeps every copy facing the same way.</td></tr>
+<tr><td><code>tilt</code></td><td>number</td><td><code>0</code></td><td>Random lean in degrees.</td></tr>
+<tr><td><code>droop</code></td><td>number</td><td><code>0</code></td><td>0 to 1: bend each copy's direction toward hanging down, for leaves and cloth strips.</td></tr>
+<tr><td><code>offset</code></td><td>number</td><td><code>0</code></td><td>Lift each copy off the surface by this distance.</td></tr>
+<tr><td><code>seed</code></td><td>integer</td><td><code>1</code></td><td>Same seed, same layout.</td></tr>
+<tr><td><code>keep_source</code></td><td>boolean</td><td><code>false</code></td><td>Keep the source object.</td></tr>
+<tr><td><code>name</code></td><td>string</td><td><code>auto</code></td><td>Name of the result.</td></tr>
+<tr><td><code>replace</code></td><td>boolean</td><td><code>false</code></td><td>Overwrite an existing object of that name.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;scatter&quot;,&quot;object&quot;:&quot;leaf&quot;,&quot;on&quot;:&quot;canopy&quot;,&quot;count&quot;:300,&quot;scale&quot;:[0.8,1.3],&quot;droop&quot;:0.4,&quot;name&quot;:&quot;leaves&quot;}</code></pre></details>
 <details class="op" data-op="carve build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. captures the overall volume to refine from."><summary><code class="opname">carve</code><span class="sig">front, right, top, height, resolution, smooth, threshold</span><span class="sum">Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>front</code></td><td>string</td><td><code>none</code></td><td>Image seen from the front (looking along +Y).</td></tr>
@@ -346,7 +376,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>replace</code></td><td>boolean</td><td><code>false</code></td><td>Overwrite an existing object of the same name instead of failing.</td></tr>
 </tbody></table></div></details>
 </div>
-<div class="group" data-group><h3>Arrange <span class="count">9</span></h3><p class="small">Move, align, copy, combine and name whole objects.</p>
+<div class="group" data-group><h3>Arrange <span class="count">10</span></h3><p class="small">Move, align, copy, combine and name whole objects.</p>
 <details class="op" data-op="transform move, rotate and scale an object. applied to the vertices immediately: there is no separate object transform to forget to apply. order: scale, rotate, then translate."><summary><code class="opname">transform</code><span class="sig"><b>object</b>, translate, move_to, rotate, scale, pivot</span><span class="sum">Move, rotate and scale an object. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
@@ -392,6 +422,22 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>color</code></td><td>color</td><td><span class="req">required</span></td><td>[r,g,b] in 0..1 or &quot;#rrggbb&quot;.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;color&quot;,&quot;object&quot;:&quot;base&quot;,&quot;color&quot;:&quot;#c0392b&quot;}</code></pre></details>
+<details class="op" data-op="material set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. shown in renders and written to glb."><summary><code class="opname">material</code><span class="sig">object, objects, color, emission, emission_strength, opacity, double_sided, metallic, roughness, texture, cutout, tint</span><span class="sum">Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>Object to change.</td></tr>
+<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several objects at once.</td></tr>
+<tr><td><code>color</code></td><td>color</td><td><code>unchanged</code></td><td>Base colour.</td></tr>
+<tr><td><code>emission</code></td><td>color</td><td><code>none</code></td><td>Glow colour, for windows, lamps, screens, lava.</td></tr>
+<tr><td><code>emission_strength</code></td><td>number</td><td><code>1</code></td><td>Glow brightness. Above 1 blooms in engines that support it. With no emission colour it glows in the object's colour.</td></tr>
+<tr><td><code>opacity</code></td><td>number</td><td><code>1</code></td><td>0 to 1. Below 1 the surface is see-through (glass, water).</td></tr>
+<tr><td><code>double_sided</code></td><td>boolean</td><td><code>false</code></td><td>Show both sides of each face. Use it for single-layer leaves, cloth, paper and hair cards instead of modelling a second side.</td></tr>
+<tr><td><code>metallic</code></td><td>number</td><td><code>0</code></td><td>0 to 1.</td></tr>
+<tr><td><code>roughness</code></td><td>number</td><td><code>0.7</code></td><td>0 (mirror-like) to 1 (matt).</td></tr>
+<tr><td><code>texture</code></td><td>string</td><td><code>unchanged</code></td><td>PNG or JPEG file to wrap through the object's UVs, or &quot;none&quot; to remove. Needs UVs: `unwrap` first, or use `project_texture`.</td></tr>
+<tr><td><code>cutout</code></td><td>boolean|number</td><td><code>auto</code></td><td>Cut away the transparent parts of the texture (leaf and fence cards). On automatically when the texture has transparency; a number sets the alpha threshold.</td></tr>
+<tr><td><code>tint</code></td><td>boolean</td><td><code>false</code></td><td>Multiply the texture by the object's colour.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;material&quot;,&quot;object&quot;:&quot;window&quot;,&quot;emission&quot;:&quot;#ffd27a&quot;,&quot;emission_strength&quot;:2}</code></pre></details>
 <details class="op" data-op="join combine objects into one object without fusing their surfaces. for one watertight solid use boolean union instead."><summary><code class="opname">join</code><span class="sig"><b>objects</b>, name</span><span class="sum">Combine objects into one object without fusing their surfaces. For one watertight solid use boolean union instead.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>objects</code></td><td>string[]</td><td><span class="req">required</span></td><td>Objects to combine. They are removed.</td></tr>
@@ -412,7 +458,7 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;shade&quot;,&quot;object&quot;:&quot;vase&quot;,&quot;mode&quot;:&quot;smooth&quot;,&quot;angle&quot;:40}</code></pre></details>
 </div>
-<div class="group" data-group><h3>Edit <span class="count">30</span></h3><p class="small">Change an object's geometry.</p>
+<div class="group" data-group><h3>Edit <span class="count">31</span></h3><p class="small">Change an object's geometry.</p>
 <details class="op" data-op="extrude push faces out (or in) and build walls around them. returns the ids of the moved faces and the new side faces."><summary><code class="opname">extrude</code><span class="sig"><b>object</b>, <b>faces</b>, distance, offset, individual, keep_original</span><span class="sum">Push faces out (or in) and build walls around them. Returns the ids of the moved faces and the new side faces.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
@@ -547,18 +593,20 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>seed</code></td><td>integer</td><td><code>0</code></td><td>Different seeds give different patterns; the same seed always gives the same result.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;displace&quot;,&quot;object&quot;:&quot;rock&quot;,&quot;strength&quot;:0.15,&quot;scale&quot;:0.6,&quot;seed&quot;:7}</code></pre></details>
-<details class="op" data-op="twist twist the mesh around an axis, progressively along its length."><summary><code class="opname">twist</code><span class="sig"><b>object</b>, <b>angle</b>, axis</span><span class="sum">Twist the mesh around an axis, progressively along its length.</span></summary>
+<details class="op" data-op="twist twist the mesh around an axis, progressively along its length."><summary><code class="opname">twist</code><span class="sig"><b>object</b>, <b>angle</b>, axis, pivot</span><span class="sum">Twist the mesh around an axis, progressively along its length.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>angle</code></td><td>number</td><td><span class="req">required</span></td><td>Total twist in degrees from one end to the other.</td></tr>
 <tr><td><code>axis</code></td><td>string</td><td><code>z</code></td><td>&quot;x&quot;, &quot;y&quot; or &quot;z&quot;.</td></tr>
+<tr><td><code>pivot</code></td><td>vec3</td><td><code>bounding-box centre</code></td><td>Point the axis passes through.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;twist&quot;,&quot;object&quot;:&quot;column&quot;,&quot;angle&quot;:90}</code></pre></details>
-<details class="op" data-op="taper scale the cross-section progressively along an axis."><summary><code class="opname">taper</code><span class="sig"><b>object</b>, <b>factor</b>, axis</span><span class="sum">Scale the cross-section progressively along an axis.</span></summary>
+<details class="op" data-op="taper scale the cross-section progressively along an axis."><summary><code class="opname">taper</code><span class="sig"><b>object</b>, <b>factor</b>, axis, pivot</span><span class="sum">Scale the cross-section progressively along an axis.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>factor</code></td><td>number</td><td><span class="req">required</span></td><td>Scale at the far end of the axis; the near end stays at 1. 0 comes to a point.</td></tr>
 <tr><td><code>axis</code></td><td>string</td><td><code>z</code></td><td>&quot;x&quot;, &quot;y&quot; or &quot;z&quot;.</td></tr>
+<tr><td><code>pivot</code></td><td>vec3</td><td><code>bounding-box centre</code></td><td>Point the axis passes through.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;taper&quot;,&quot;object&quot;:&quot;leg&quot;,&quot;factor&quot;:0.5}</code></pre></details>
 <details class="op" data-op="bend bend the mesh into an arc along an axis. needs subdivisions along that axis to look smooth."><summary><code class="opname">bend</code><span class="sig"><b>object</b>, <b>angle</b>, axis</span><span class="sum">Bend the mesh into an arc along an axis. Needs subdivisions along that axis to look smooth.</span></summary>
@@ -591,6 +639,16 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>weld_distance</code></td><td>number</td><td><code>auto</code></td><td>Merge distance for the weld stage.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;repair&quot;,&quot;object&quot;:&quot;scan&quot;}</code></pre></details>
+<details class="op" data-op="project_texture paint a picture onto objects by projecting it straight through them from one side. the picture's subject is fitted to the objects' outline in that view. the quickest way to carry a reference image's colours and details onto a model."><summary><code class="opname">project_texture</code><span class="sig">object, objects, <b>image</b>, view, fit, threshold</span><span class="sum">Paint a picture onto objects by projecting it straight through them from one side. The picture's subject is fitted to the objects' outline in that view. The quickest way to carry a reference image's colours and details onto a model.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>Object to paint.</td></tr>
+<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several objects painted as one picture, so parts keep their place in it.</td></tr>
+<tr><td><code>image</code></td><td>string</td><td><span class="req">required</span></td><td>PNG or JPEG.</td></tr>
+<tr><td><code>view</code></td><td>string</td><td><code>front</code></td><td>Side the picture is seen from: front, back, left, right or top.</td></tr>
+<tr><td><code>fit</code></td><td>string</td><td><code>subject</code></td><td>subject: the picture's subject (background removed) fills the objects' outline. image: the whole picture does.</td></tr>
+<tr><td><code>threshold</code></td><td>number</td><td><code>40</code></td><td>Background separation, as in `trace`.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;project_texture&quot;,&quot;objects&quot;:[&quot;body&quot;,&quot;head&quot;],&quot;image&quot;:&quot;refs/character.jpg&quot;}</code></pre></details>
 <details class="op" data-op="name_faces give a set of faces a name. named faces can be selected by that name later, and the names follow the faces through later edits (extrude, bevel, boolean, subdivide and the rest)."><summary><code class="opname">name_faces</code><span class="sig"><b>object</b>, <b>faces</b>, <b>name</b></span><span class="sum">Give a set of faces a name. Named faces can be selected by that name later, and the names follow the faces through later edits (extrude, bevel, boolean, subdivide and the rest).</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
@@ -633,7 +691,7 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;optimize&quot;,&quot;object&quot;:&quot;rock&quot;,&quot;ratio&quot;:0.25,&quot;as&quot;:&quot;rock_low&quot;}</code></pre></details>
 </div>
-<div class="group" data-group><h3>Verify <span class="count">14</span></h3><p class="small">Look, measure, compare and judge. Only `spec` (and `variants` with `keep`) change anything.</p>
+<div class="group" data-group><h3>Verify <span class="count">15</span></h3><p class="small">Look, measure, compare and judge. Only `spec` (and `variants` with `keep`) change anything.</p>
 <details class="op" data-op="scene list every object with its size, position and counts."><summary><code class="opname">scene</code><span class="sig">no parameters</span><span class="sum">List every object with its size, position and counts.</span></summary>
 <pre class="code"><code>{&quot;op&quot;:&quot;scene&quot;}</code></pre></details>
 <details class="op" data-op="inspect full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. without an object it reports the whole scene and flags floating objects."><summary><code class="opname">inspect</code><span class="sig">object</span><span class="sum">Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix. Without an object it reports the whole scene and flags floating objects.</span></summary>
@@ -654,7 +712,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>to</code></td><td>string</td><td><code>none</code></td><td>Second object.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;measure&quot;,&quot;object&quot;:&quot;lid&quot;,&quot;to&quot;:&quot;body&quot;}</code></pre></details>
-<details class="op" data-op="render render a labelled multi-view preview png. problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange."><summary><code class="opname">render</code><span class="sig">objects, object, views, size, wireframe, issues, axes, mode, highlight, color_by, section, dimensions, labels, path</span><span class="sum">Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.</span></summary>
+<details class="op" data-op="render render a labelled multi-view preview png. problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange."><summary><code class="opname">render</code><span class="sig">objects, object, views, size, wireframe, issues, axes, mode, highlight, color_by, section, beside, dimensions, labels, path</span><span class="sum">Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>objects</code></td><td>string[]</td><td><code>all</code></td><td>Objects to draw.</td></tr>
 <tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>Draw a single object.</td></tr>
@@ -667,6 +725,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>highlight</code></td><td>selection</td><td><code>none</code></td><td>Preview a face selection on one object: matched faces are painted orange, the rest grey. Use it before an edit to confirm the query selects what you mean.</td></tr>
 <tr><td><code>color_by</code></td><td>string</td><td><code>object</code></td><td>&quot;names&quot; colours faces by their face name and returns the colour of each name.</td></tr>
 <tr><td><code>section</code></td><td>object</td><td><code>none</code></td><td>Cut the view open: {&quot;axis&quot;:&quot;x&quot;|&quot;y&quot;|&quot;z&quot;,&quot;at&quot;:number} hides everything beyond that coordinate (&quot;flip&quot;:true hides the other side), or {&quot;normal&quot;:[x,y,z],&quot;point&quot;:[x,y,z]}. The cut through solid material is hatched orange. Without `views` you get the view facing the cut plus iso.</td></tr>
+<tr><td><code>beside</code></td><td>string</td><td><code>none</code></td><td>Reference image to place to the left of the views, so one picture shows the target and the model together.</td></tr>
 <tr><td><code>dimensions</code></td><td>boolean</td><td><code>false</code></td><td>Draw the overall width and height with their values on the axis-aligned views.</td></tr>
 <tr><td><code>labels</code></td><td>boolean</td><td><code>true</code></td><td>Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image.</td></tr>
 <tr><td><code>path</code></td><td>string</td><td><code>auto</code></td><td>Output PNG path. Auto-numbered in the working directory when omitted.</td></tr>
@@ -740,6 +799,16 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>path</code></td><td>string</td><td><code>auto</code></td><td>Output PNG path.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;uv_layout&quot;,&quot;object&quot;:&quot;crate&quot;}</code></pre></details>
+<details class="op" data-op="segment split a reference image into its areas of similar colour (hair, shirt, belt, wheels) and report each area's colour, position and size in model units, with a numbered map image. tells you what parts the subject has and where, before modelling them."><summary><code class="opname">segment</code><span class="sig"><b>image</b>, colors, min_area, height, threshold, path</span><span class="sum">Split a reference image into its areas of similar colour (hair, shirt, belt, wheels) and report each area's colour, position and size in model units, with a numbered map image. Tells you what parts the subject has and where, before modelling them.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>image</code></td><td>string</td><td><span class="req">required</span></td><td>PNG or JPEG with the subject on a plain or transparent background.</td></tr>
+<tr><td><code>colors</code></td><td>integer</td><td><code>6</code></td><td>How many distinct colours to look for (2 to 24). More splits finer.</td></tr>
+<tr><td><code>min_area</code></td><td>number</td><td><code>0.012</code></td><td>Areas smaller than this fraction of the subject are folded into a neighbour.</td></tr>
+<tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Height of the whole subject in model units; positions are reported at this scale.</td></tr>
+<tr><td><code>threshold</code></td><td>number</td><td><code>40</code></td><td>Background separation, as in `trace`.</td></tr>
+<tr><td><code>path</code></td><td>string</td><td><code>auto</code></td><td>Where to write the numbered map image.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;segment&quot;,&quot;image&quot;:&quot;refs/character.jpg&quot;,&quot;height&quot;:1.7}</code></pre></details>
 <details class="op" data-op="reference_info measure a reference image: the subject's width-to-height ratio, its width and position at each height, symmetry, enclosed openings and main colours. numbers to model from instead of estimating by eye."><summary><code class="opname">reference_info</code><span class="sig"><b>image</b>, bands, threshold</span><span class="sum">Measure a reference image: the subject's width-to-height ratio, its width and position at each height, symmetry, enclosed openings and main colours. Numbers to model from instead of estimating by eye.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>image</code></td><td>string</td><td><span class="req">required</span></td><td>PNG or JPEG, subject on a plain or transparent background.</td></tr>
@@ -767,16 +836,17 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>up_axis</code></td><td>string</td><td><code>y for glb and obj, z for stl and ply</code></td><td>Up axis of the file. Y-up files are converted to Z-up.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;import&quot;,&quot;path&quot;:&quot;part.stl&quot;}</code></pre></details>
-<details class="op" data-op="export write objects to a file. glb for viewers and game engines, stl for 3d printing, obj and ply for interchange."><summary><code class="opname">export</code><span class="sig"><b>path</b>, objects, format, up_axis</span><span class="sum">Write objects to a file. GLB for viewers and game engines, STL for 3D printing, OBJ and PLY for interchange.</span></summary>
+<details class="op" data-op="export write objects to a file. glb for viewers and game engines, stl for 3d printing, obj and ply for interchange."><summary><code class="opname">export</code><span class="sig"><b>path</b>, objects, format, up_axis, merge</span><span class="sum">Write objects to a file. GLB for viewers and game engines, STL for 3D printing, OBJ and PLY for interchange.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>path</code></td><td>string</td><td><span class="req">required</span></td><td>Output file: .glb, .obj, .stl or .ply.</td></tr>
 <tr><td><code>objects</code></td><td>string[]</td><td><code>all</code></td><td>Objects to write.</td></tr>
 <tr><td><code>format</code></td><td>string</td><td><code>from extension</code></td><td>glb, obj, stl or ply.</td></tr>
 <tr><td><code>up_axis</code></td><td>string</td><td><code>y for glb and obj, z for stl and ply</code></td><td>Up axis to write.</td></tr>
+<tr><td><code>merge</code></td><td>boolean</td><td><code>false</code></td><td>Combine objects that share the same colour, shading and material into one mesh in the file (fewer draw calls). The scene is not changed.</td></tr>
 </tbody></table></div>
-<pre class="code"><code>{&quot;op&quot;:&quot;export&quot;,&quot;path&quot;:&quot;out/model.glb&quot;}</code></pre></details>
+<pre class="code"><code>{&quot;op&quot;:&quot;export&quot;,&quot;path&quot;:&quot;out/model.glb&quot;,&quot;merge&quot;:true}</code></pre></details>
 </div>
-<div class="group" data-group><h3>Session <span class="count">9</span></h3><p class="small">Undo, checkpoints, reusable recipes, playbooks and self-documentation.</p>
+<div class="group" data-group><h3>Session <span class="count">11</span></h3><p class="small">Undo, checkpoints, reusable recipes, playbooks and self-documentation.</p>
 <details class="op" data-op="undo undo the most recent changes."><summary><code class="opname">undo</code><span class="sig">steps</span><span class="sum">Undo the most recent changes.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>steps</code></td><td>integer</td><td><code>1</code></td><td>How many operations to undo.</td></tr>
@@ -813,6 +883,22 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>name</code></td><td>string</td><td><code>none</code></td><td>Recipe to show.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;recipes&quot;}</code></pre></details>
+<details class="op" data-op="draw_texture paint flat shapes into a png to use as a texture: a leaf with a transparent background, a decal, a sign, stripes. coordinates run 0 to 1 with the origin at the bottom-left, matching uvs."><summary><code class="opname">draw_texture</code><span class="sig"><b>path</b>, <b>shapes</b>, size, background</span><span class="sum">Paint flat shapes into a PNG to use as a texture: a leaf with a transparent background, a decal, a sign, stripes. Coordinates run 0 to 1 with the origin at the bottom-left, matching UVs.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>path</code></td><td>string</td><td><span class="req">required</span></td><td>PNG file to write.</td></tr>
+<tr><td><code>shapes</code></td><td>object[]</td><td><span class="req">required</span></td><td>Drawn in order. Each has &quot;color&quot;, optional &quot;opacity&quot;, and one of &quot;polygon&quot;: [[x,y],...], &quot;circle&quot;: [cx, cy, radius], &quot;rect&quot;: [x0, y0, x1, y1].</td></tr>
+<tr><td><code>size</code></td><td>integer|[w,h]</td><td><code>256</code></td><td>Image size in pixels.</td></tr>
+<tr><td><code>background</code></td><td>string|color</td><td><code>transparent</code></td><td>&quot;transparent&quot; or a colour.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;draw_texture&quot;,&quot;path&quot;:&quot;leaf.png&quot;,&quot;shapes&quot;:[{&quot;polygon&quot;:[[0.5,0.02],[0.9,0.45],[0.5,0.98],[0.1,0.45]],&quot;color&quot;:&quot;#4f8a2b&quot;},{&quot;rect&quot;:[0.48,0.02,0.52,0.9],&quot;color&quot;:&quot;#3a6a1e&quot;}]}</code></pre></details>
+<details class="op" data-op="repeat run a list of operations several times with a counter, for rows, rings and stacks of parts. inside the operations &quot;$i&quot; is the pass number from 0, &quot;$t&quot; runs from 0 to 1, &quot;=expr&quot; does arithmetic (sin and cos in degrees) and &quot;${i}&quot; inserts into names."><summary><code class="opname">repeat</code><span class="sig"><b>count</b>, <b>ops</b>, var, vars</span><span class="sum">Run a list of operations several times with a counter, for rows, rings and stacks of parts. Inside the operations &quot;$i&quot; is the pass number from 0, &quot;$t&quot; runs from 0 to 1, &quot;=expr&quot; does arithmetic (sin and cos in degrees) and &quot;${i}&quot; inserts into names.</span></summary>
+<div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>count</code></td><td>integer</td><td><span class="req">required</span></td><td>Number of passes.</td></tr>
+<tr><td><code>ops</code></td><td>object[]</td><td><span class="req">required</span></td><td>Operations to run on each pass.</td></tr>
+<tr><td><code>var</code></td><td>string</td><td><code>i</code></td><td>Name of the counter.</td></tr>
+<tr><td><code>vars</code></td><td>object</td><td><code>none</code></td><td>Extra named values usable as &quot;$name&quot; and inside expressions.</td></tr>
+</tbody></table></div>
+<pre class="code"><code>{&quot;op&quot;:&quot;repeat&quot;,&quot;count&quot;:6,&quot;ops&quot;:[{&quot;op&quot;:&quot;box&quot;,&quot;name&quot;:&quot;step_${i}&quot;,&quot;size&quot;:[1,0.3,0.1],&quot;at&quot;:[0,&quot;=i*0.3&quot;,&quot;=i*0.1&quot;]}]}</code></pre></details>
 <details class="op" data-op="guide workflow playbooks: how to approach a kind of task with this tool, step by step with example operations. read the relevant one before starting."><summary><code class="opname">guide</code><span class="sig">topic</span><span class="sum">Workflow playbooks: how to approach a kind of task with this tool, step by step with example operations. Read the relevant one before starting.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>topic</code></td><td>string</td><td><code>list topics</code></td><td>start, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize or verify.</td></tr>
@@ -883,6 +969,8 @@ Keys inside one query object combine with AND, e.g. {&quot;side&quot;: &quot;+z&
 <tr><td><code>E_TOO_BIG</code></td><td>The result would exceed 4 million faces.</td></tr>
 <tr><td><code>E_IO</code></td><td>A file could not be read, written or parsed.</td></tr>
 <tr><td><code>E_NOTHING_TO_UNDO</code></td><td>The operation log is empty.</td></tr>
+<tr><td><code>E_REPEAT</code></td><td>A pass of a repeat failed. Nothing from the repeat was applied; the message names the pass and step.</td></tr>
+<tr><td><code>E_NO_UVS</code></td><td>A texture needs UVs and the object has none. Unwrap first, or use project_texture.</td></tr>
 <tr><td><code>E_RECIPE</code></td><td>A recipe step failed. Nothing from the recipe was applied; the message names the step.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{"ok": false, "failed_index": 0, "failed_op": "box",
@@ -966,7 +1054,9 @@ flowchart TD
 </section>
 <section id="limits"><h2>Limits today</h2>
 <ul class="plain">
-<li><b>No textures or materials</b> beyond one colour per object. UVs are created and exported, but nothing paints or bakes onto them. No armatures or animation.</li>
+<li><b>Materials</b> are one per object, with one base-colour texture. No normal or roughness maps, no painting on the model, no baking. No armatures or animation.</li>
+<li><b>Projected textures</b> are right from the side they were projected from; the far side is mirrored and the rim is streaked. <b>Inflated shapes</b> are symmetric front to back and their thickness is a guess from the outline.</li>
+<li><b>Colour areas</b> from <code>segment</code> follow colour, not meaning: shading can split one garment and similar colours can merge two.</li>
 <li><b>UVs</b> are dropped by any operation that changes topology (the result says so), so unwrap last. Islands are packed in rows, not nested tightly. UVs are imported from OBJ only.</li>
 <li><b>Reference images</b> are compared by outline only, from the six axis views, and need a plain or transparent background. Perspective photos give rough proportions at best. <code>trace</code> ignores enclosed openings; <code>carve</code> cannot see hollows that no outline shows.</li>
 <li><b>Voxel remesh</b> rounds sharp edges and loses detail smaller than a voxel. Pinched spots thinner than a voxel are filled.</li>
