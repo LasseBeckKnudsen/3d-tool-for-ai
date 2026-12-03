@@ -203,12 +203,13 @@ fn shorten(result: &mut Value) {
             let b = &r["result"];
             let name = r["object"].as_str().or(b["name"].as_str()).unwrap_or("");
             let size = b["size"].as_array().map(|s| s.iter().map(|x| format!("{}", (x.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0)).collect::<Vec<_>>().join(" x ")).unwrap_or_default();
-            *r = json!(format!("{} {}: {} triangles, size {}", r["op"].as_str().unwrap_or(""), name, b["triangles"], size));
+            let issues = b["issues"].as_array().filter(|i| !i.is_empty()).map(|i| format!(", issues {}", i.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))).unwrap_or_default();
+            *r = json!(format!("{} {}: {} triangles, size {}{}", r["op"].as_str().unwrap_or(""), name, b["triangles"], size, issues));
             cut += 1;
         }
     }
     if cut > 0 {
-        result["shortened"] = json!(format!("every operation succeeded (a failure stops the batch and is reported at the top as \"error\"). {cut} results are cut to one line; results with hints, checks and renders are complete. Use --full for everything"));
+        result["shortened"] = json!(format!("every operation succeeded (a failure stops the batch and is reported at the top as \"error\"). {cut} results are cut to one line (with any mesh issues at its end); results with hints, checks and renders are complete. Use --full for everything"));
     }
 }
 
