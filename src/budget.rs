@@ -5,18 +5,22 @@ use crate::mesh::Mesh;
 use crate::session::{Args, KilnError, R, Session};
 use serde_json::{Value, json};
 
-/// Budgets for a finished game asset seen at normal game distance (mobile and mid-range).
-pub const KINDS: &[(&str, u64, &str)] = &[
-    ("prop", 1500, "small item: crate, barrel, lamp, tool, chest"),
-    ("plant", 2500, "bush, flower, fern, small tree"),
-    ("tree", 5000, "full tree with crown"),
-    ("creature", 5000, "animal or monster"),
-    ("character", 6000, "person with clothes and hair"),
-    ("building", 5000, "house, tower, shop"),
-    ("vehicle", 7000, "car, cart, boat"),
-    ("hero", 12000, "one centrepiece seen close up"),
-    ("scene", 20000, "several assets together"),
+/// Reference ranges for a finished stylised game asset. They inform the agent's own choice; they are not limits.
+pub const KINDS: &[(&str, u64, u64, &str)] = &[
+    ("prop", 300, 2000, "small item: crate, barrel, lamp, tool, chest"),
+    ("plant", 500, 3000, "bush, flower, fern, small tree"),
+    ("tree", 2000, 8000, "full tree with crown and leaves"),
+    ("creature", 2000, 7000, "animal or monster"),
+    ("character", 3000, 8000, "person with clothes and hair"),
+    ("building", 2000, 7000, "house, tower, shop"),
+    ("vehicle", 3000, 9000, "car, cart, boat"),
 ];
+
+const HOW_TO_CHOOSE: &str = "Choose the number yourself from the task: what the asset is, how large it is on screen, how many copies a scene holds, whether it is a centrepiece or background, how complex its outline is, and anything the brief says about platform or style. Lower end of a range for small, repeated or distant assets; upper end for a centrepiece seen close. Then measure against it. Revise it with a reason when the render shows that more triangles clearly improve the look, or that fewer lose nothing.";
+
+fn ranges() -> Vec<String> {
+    KINDS.iter().map(|r| format!("{}: {} to {} ({})", r.0, r.1, r.2, r.3)).collect()
+}
 
 fn area(m: &Mesh) -> f64 {
     let (tris, _) = m.triangulate();
@@ -63,10 +67,10 @@ pub fn status(s: &Session) -> Option<Value> {
             let (_, rs) = rows(s);
             let top: Vec<String> = rs.iter().filter(|r| r.heavy).chain(rs.iter().filter(|r| !r.heavy)).take(3).map(|r| format!("{} {} ({}% of triangles, {}% of surface)", r.name, r.tris, pct(r.tri_share), pct(r.area_share))).collect();
             Some(json!({"total": total, "budget": b, "over_by": total as u64 - b,
-                "warning": format!("over the triangle budget. Heaviest: {}. Rebuild those with fewer segments, no bevel on small parts and lower max_triangles, or run {{\"op\":\"budget\",\"fit\":true}}", top.join("; "))}))
+                "warning": format!("over the budget you set. Heaviest: {}. Rebuild those lighter (fewer segments, no bevel on small parts, lower max_triangles) or run {{\"op\":\"budget\",\"fit\":true}}. If a render shows these triangles clearly improve the look, raise the budget instead and say why.", top.join("; "))}))
         }
         Some(b) => Some(json!({"total": total, "budget": b})),
-        None if total > 4000 => Some(json!({"total": total, "note": "no triangle budget is set. Set one before building further: {\"op\":\"budget\",\"kind\":\"prop|plant|tree|creature|character|building|vehicle\"}. Triangles that do not change the picture are a cost in a game."})),
+        None if total > 4000 => Some(json!({"total": total, "note": "no triangle budget is set. Decide what is fair for this asset and record it: {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"} ({\"op\":\"budget\"} lists reference ranges). Triangles that do not change the picture are a cost in a game."})),
         None => None,
     }
 }
@@ -160,38 +164,44 @@ fn fit(s: &mut Session, budget: u64) -> Result<Value, KilnError> {
 pub fn op_budget(s: &mut Session, a: &Args) -> R {
     if a.bool_or("clear", false)? {
         s.scene.budget = None;
+        s.scene.budget_why = None;
     }
-    let mut kind_note = None;
+    let mut v = json!({"op": "budget"});
     if let Some(k) = a.str("kind")? {
         let Some(row) = KINDS.iter().find(|r| r.0 == k) else {
-            return Err(crate::handlers::err("E_PARAM", format!("budget: unknown kind '{k}'")).hint(format!("kinds: {}", KINDS.iter().map(|r| format!("{} ({})", r.0, r.1)).collect::<Vec<_>>().join(", "))));
+            return Err(crate::handlers::err("E_PARAM", format!("budget: unknown kind '{k}'")).hint(format!("kinds: {}", ranges().join("; "))));
         };
-        s.scene.budget = Some(row.1);
-        kind_note = Some(format!("{}: {} triangles ({})", row.0, row.1, row.2));
+        v["reference_range"] = json!(format!("{}: {} to {} triangles is typical ({}). This is a reference, not the budget: set yours with \"triangles\".", row.0, row.1, row.2, row.3));
     }
     if a.has("triangles") {
         let n = a.int_or("triangles", 0)? as u64;
         if n < 12 {
             return Err(crate::handlers::err("E_PARAM", "budget: 'triangles' must be at least 12"));
         }
+        if let Some(old) = s.scene.budget.filter(|o| *o != n) {
+            v["changed_from"] = json!(old);
+        }
         s.scene.budget = Some(n);
-    }
-    let mut v = json!({"op": "budget"});
-    if let Some(k) = kind_note {
-        v["kind"] = json!(k);
+        s.scene.budget_why = a.str("why")?.map(|w| w.to_string());
+        if s.scene.budget_why.is_none() {
+            v["hint"] = json!("add \"why\": one line on how you arrived at this number, so the choice can be checked later");
+        }
     }
     if a.bool_or("fit", false)? {
         let Some(b) = s.scene.budget else {
-            return Err(crate::handlers::err("E_PARAM", "budget: no budget to fit to").hint("give \"triangles\" or \"kind\" together with \"fit\""));
+            return Err(crate::handlers::err("E_PARAM", "budget: no budget to fit to").hint("set one with \"triangles\" first"));
         };
         v["fit"] = fit(s, b)?;
     }
     v["cost"] = table(s);
+    if let Some(w) = &s.scene.budget_why {
+        v["why"] = json!(w);
+    }
     if s.scene.budget.is_none() {
-        v["kinds"] = json!(KINDS.iter().map(|r| format!("{}: {} ({})", r.0, r.1, r.2)).collect::<Vec<_>>());
-        v["note"] = json!("no budget is set. Pick a kind or give \"triangles\".");
+        v["how_to_choose"] = json!(HOW_TO_CHOOSE);
+        v["reference_ranges"] = json!(ranges());
     } else {
-        v["rule"] = json!("A part's share of the triangles should be close to its share of the surface. Spend on the outline and on the largest forms; repeated small parts (tiles, stones, bolts, treads, planks) get no bevel, 6 to 8 sides, or become colour.");
+        v["rule"] = json!("A part's share of the triangles should be close to its share of the surface. Spend on the outline and on the largest forms; repeated small parts (tiles, stones, bolts, treads, planks) get no bevel, 6 to 8 sides, or become colour. The budget is yours to revise with a reason.");
     }
     Ok(v)
 }

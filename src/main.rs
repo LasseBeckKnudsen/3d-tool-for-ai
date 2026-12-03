@@ -58,9 +58,10 @@ START
   Generators do the heavy lifting: tree, facade, roof, strands, skin, loft.
   Which tool for which job: kiln guide tools
   Soft or irregular shapes:  kiln guide organic
-  These models are for games. Set a triangle budget first:
-    kiln do '{"op":"budget","kind":"building"}' --project m.kiln
-  Every batch then reports the total against it. Extra triangles must show
+  These models are for games. Decide a fair triangle budget for the asset
+  from the task and record it (kiln do '{"op":"budget"}' lists typical ranges):
+    kiln do '{"op":"budget","triangles":4000,"why":"..."}' --project m.kiln
+  Every batch then reports the total against your number. Extra triangles must show
   clearly in the render, or they are a loss. Rules: kiln guide game_asset
 
 MANY INSTANCES

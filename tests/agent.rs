@@ -667,7 +667,7 @@ fn generators_and_vertex_rules() {
 fn triangle_budget_reports_and_fits() {
     let mut s = session("budget");
     let r = s.run_batch(&[
-        serde_json::json!({"op":"budget","kind":"prop"}),
+        serde_json::json!({"op":"budget","triangles":1500,"why":"small prop"}),
         serde_json::json!({"op":"box","name":"body","size":[2,2,2]}),
         serde_json::json!({"op":"sphere","name":"knob","radius":0.1,"segments":64,"at":[0,0,1.1]}),
     ], true);
@@ -678,7 +678,9 @@ fn triangle_budget_reports_and_fits() {
     assert_eq!(c["cost"]["objects"][0]["object"], "knob");
     assert!(c["cost"]["objects"][0]["verdict"].is_string(), "{c}");
     let rev = s.exec(&serde_json::json!({"op":"review"})).unwrap();
-    assert!(rev.to_string().contains("over its budget"), "{rev}");
+    assert!(rev.to_string().contains("over the budget"), "{rev}");
+    let k = s.exec(&serde_json::json!({"op":"budget","kind":"tree"})).unwrap();
+    assert!(k["reference_range"].is_string() && k["cost"]["budget"] == 1500, "{k}");
     let f = s.exec(&serde_json::json!({"op":"budget","fit":true})).unwrap();
     assert_eq!(f["fit"]["fits"], true, "{f}");
     // The budget survives a save and load.
@@ -686,4 +688,5 @@ fn triangle_budget_reports_and_fits() {
     let mut s2 = Session::new(s.base_dir.clone());
     s2.load_project(&p).unwrap();
     assert_eq!(s2.scene.budget, Some(1500));
+    assert_eq!(s2.scene.budget_why.as_deref(), Some("small prop"));
 }

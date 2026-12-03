@@ -52,6 +52,8 @@ pub struct Scene {
     pub specs: Vec<(String, Value)>,
     /// Triangle budget for the whole model, set with `budget`.
     pub budget: Option<u64>,
+    /// The agent's reason for that number.
+    pub budget_why: Option<String>,
 }
 
 impl Scene {
@@ -608,10 +610,10 @@ impl Session {
     // ---------------------------------------------------------------- persistence
 
     pub fn to_project(&self) -> Value {
-        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc), "budget": sc.budget})).collect();
+        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc), "budget": sc.budget, "budget_why": sc.budget_why})).collect();
         json!({
             "kiln_project": 2, "units": "unitless (metres by convention)", "up_axis": "z", "log": self.log,
-            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "budget": self.scene.budget, "checkpoints": checkpoints,
+            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "budget": self.scene.budget, "budget_why": self.scene.budget_why, "checkpoints": checkpoints,
         })
     }
 
@@ -735,6 +737,7 @@ fn scene_from(v: &Value) -> Result<Scene, KilnError> {
         }
     }
     scene.budget = v.get("budget").and_then(|b| b.as_u64());
+    scene.budget_why = v.get("budget_why").and_then(|b| b.as_str()).map(String::from);
     Ok(scene)
 }
 
