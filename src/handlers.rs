@@ -1009,10 +1009,12 @@ fn op_render(s: &mut Session, a: &Args) -> R {
     opts.size = a.int_or("size", 512)?.clamp(64, 2048);
     opts.wireframe = a.bool_or("wireframe", false)?;
     opts.issues = a.bool_or("issues", true)?;
-    opts.axes = a.bool_or("axes", true)?;
-    opts.dimensions = a.bool_or("dimensions", false)?;
-    opts.labels = a.bool_or("labels", true)?;
     let mode_name = a.str("mode")?.unwrap_or("shaded");
+    // A silhouette is meant to be read back as a reference image, so it is clean unless asked otherwise.
+    let clean = mode_name == "silhouette";
+    opts.axes = a.bool_or("axes", !clean)?;
+    opts.dimensions = a.bool_or("dimensions", false)?;
+    opts.labels = a.bool_or("labels", !clean)?;
     opts.mode = Mode::parse(mode_name).ok_or_else(|| err("E_PARAM", format!("render: unknown mode '{mode_name}'. Use shaded, normals, depth, uv or silhouette")))?;
     let color_by = a.str("color_by")?.unwrap_or("object");
     if !["object", "names"].contains(&color_by) {
@@ -1499,13 +1501,13 @@ static OPS: &[OpDef] = &[
         opt("size", "integer", "512", "Pixels per view, 64 to 2048."),
         opt("wireframe", "boolean", "false", "Draw face edges to show topology."),
         opt("issues", "boolean", "true", "Draw the issue overlay."),
-        opt("axes", "boolean", "true", "Draw the world axes at the origin."),
+        opt("axes", "boolean", "true", "Draw the world axes at the origin. Off by default in silhouette mode."),
         opt("mode", "string", "shaded", "shaded, normals (surface direction as colour), depth (near is bright), uv (checkerboard through the UVs) or silhouette (black outline on white)."),
         opt("highlight", "selection", "none", "Preview a face selection on one object: matched faces are painted orange, the rest grey. Use it before an edit to confirm the query selects what you mean."),
         opt("color_by", "string", "object", "\"names\" colours faces by their face name and returns the colour of each name."),
         opt("section", "object", "none", "Cut the view open: {\"axis\":\"x\"|\"y\"|\"z\",\"at\":number} hides everything beyond that coordinate (\"flip\":true hides the other side), or {\"normal\":[x,y,z],\"point\":[x,y,z]}. The cut through solid material is hatched orange. Without `views` you get the view facing the cut plus iso."),
         opt("dimensions", "boolean", "false", "Draw the overall width and height with their values on the axis-aligned views."),
-        opt("labels", "boolean", "true", "Draw view names and the size caption. Turn off for a clean picture, e.g. a silhouette to use as a reference image."),
+        opt("labels", "boolean", "true", "Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image."),
         opt("path", "string", "auto", "Output PNG path. Auto-numbered in the working directory when omitted."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
     op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
