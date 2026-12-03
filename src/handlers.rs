@@ -244,6 +244,22 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
         return Err(err("E_PARAM", "prism: height must not be 0"));
     }
     let mut m = prim::prism(&pts, h);
+    // Side and front profiles: draw the outline in the plane you see it in and extrude across.
+    match a.str("axis")?.unwrap_or("z") {
+        "z" => {}
+        "y" => {
+            for p in &mut m.positions {
+                *p = V3::new(p.x, p.z, p.y);
+            }
+            m.flip();
+        }
+        "x" => {
+            for p in &mut m.positions {
+                *p = V3::new(p.z, p.x, p.y);
+            }
+        }
+        o => return Err(err("E_PARAM", format!("prism: axis must be x, y or z, got \"{o}\""))),
+    }
     name_by_direction(&mut m, false);
     create(s, a, "prism", m)
 }
@@ -407,7 +423,13 @@ fn op_transform(s: &mut Session, a: &Args) -> R {
         s.mesh_mut(n)?.transform(&mat);
     }
     if names.len() == 1 {
-        return done(s, a, &names[0], json!({}));
+        // Say where the turn or scale happened: the default (the object's own centre) surprises when the origin was meant.
+        let extra = if (rot != V3::ZERO || scale != V3::ONE) && a.get("pivot").is_none() {
+            json!({"pivot_used": [(pivot.x * 1e4).round() / 1e4, (pivot.y * 1e4).round() / 1e4, (pivot.z * 1e4).round() / 1e4], "pivot_note": "rotated and scaled about the object's own centre; pass \"pivot\": \"origin\" (or a point) to swing it about another place, e.g. to mirror a part to the other side of a model"})
+        } else {
+            json!({})
+        };
+        return done(s, a, &names[0], extra);
     }
     let (mut l2, mut h2) = (V3::splat(f64::MAX), V3::splat(f64::MIN));
     for n in &names {
@@ -1454,9 +1476,10 @@ pub static OPS: &[OpDef] = &[
         opt("segments", "integer", "24", "Divisions around the axis."),
         opt("rings", "integer", "8", "Divisions of each rounded end."),
     ], r#"{"op":"capsule","radius":0.2,"height":1}"#),
-    op!("prism", "create", op_prism, creates, "Extrude a 2D outline drawn in the XY plane up along Z, from z=0 to z=height. The easiest way to make brackets, plates, letters and other profile shapes.", [
+    op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid runs from y=0 to y=height; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it runs from x=0 to x=height. The easiest way to make profile shapes.", [
         req("points", "[[x,y],...]", "Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected."),
-        opt("height", "number", "1", "Extrusion length along Z."),
+        opt("height", "number", "1", "Extrusion length along the axis."),
+        opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z])."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
     op!("lathe", "create", op_lathe, creates, "Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.", [
         req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down."),
@@ -1535,7 +1558,10 @@ pub static OPS: &[OpDef] = &[
         opt("subject", "string", "none", "humanoid, creature, plant, building, nature, vehicle, environment or prop: the result then includes the recipe for that kind of subject, so no separate guide call is needed."),
     ], r#"{"op":"blockout","image":"refs/character.jpg","height":1.7,"subject":"humanoid"}"#),
     op!("tree", "create", crate::procgen::op_tree, creates, "A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs. Branches grow by space colonisation (they compete for the space in the crown, like real trees), their thickness follows the pipe model (a branch is as thick as its children together), leaves are turned by the golden angle. Makes NAME (wood) and NAME_leaves. Bushes, shrubs and bare winter trees too.", [
-        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
+        opt("style", "string", "realistic", "\"stylised\" for game and concept art: a fat crooked trunk, few thick branches, strong roots, everything fused into one smooth skin, and a small number of big leaves. \"realistic\": slender branching with many small leaves. The style sets the defaults of the parameters below; any of them can still be given."),
+        opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
+        opt("max_triangles", "integer", "9000", "Triangle budget of the fused wood."),
+        opt("skin_resolution", "integer", "130", "Voxel resolution of the fused wood."),        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
         opt("spread", "number", "0.75 x height", "Crown width for the default single crown."),
         opt("crown", "object[]", "one ellipsoid", "Crown volumes the branches grow into: [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses."),
         opt("crown_from", "string | string[]", "none", "Use existing objects as crown volumes (e.g. the blockout's crown masses, \"crown_*\")."),
@@ -1554,7 +1580,7 @@ pub static OPS: &[OpDef] = &[
         opt("leaf_color", "color", "green", "Leaf colour ('color' is the wood)."),
         opt("segments", "integer", "10", "Points around the trunk; thinner branches get fewer."),
         opt("seed", "integer", "1", "Same seed, same tree."),
-    ], r#"{"op":"tree","name":"oak","height":5,"crown":[{"center":[0,0,3.6],"size":[2.2,2.0,1.4]},{"center":[1.2,0,2.8],"size":[1.0,1.0,0.8]}],"gnarl":0.5,"leaf_size":0.4,"leaves":250}"#),
+    ], r#"{"op":"tree","name":"oak","height":5,"crown":[{"center":[0,0,3.6],"size":[2.2,2.0,1.4]},{"center":[1.2,0,2.8],"size":[1.0,1.0,0.8]}],"gnarl":0.5,"leaf_size":0.4,"leaves":250,"style":"stylised"}"#),
     op!("roof", "create", crate::procgen::op_roof, creates, "A roof with thickness and overhang over a rectangular building, in the standard forms, with optional courses of tiles. z = 0 of the roof is the top of the walls. Makes NAME and, with tiles, NAME_tiles.", [
         opt("width", "number", "4", "Building size along x (wall to wall, without overhang)."),
         opt("depth", "number", "3", "Building size along y."),
@@ -1565,10 +1591,15 @@ pub static OPS: &[OpDef] = &[
         opt("ridge", "x | y", "the longer side", "Direction the ridge runs."),
         opt("lower_pitch", "number", "68", "Gambrel and mansard: slope of the steep lower part."),
         opt("break", "number", "0.3", "Gambrel and mansard: where the slope changes, as a share of the run."),
-        opt("tiles", "integer", "0", "Courses of tiles or shingles up each slope, as stepped overlapping strips (0 for a plain roof). 8 to 14 reads well."),
+        opt("tiles", "integer", "0", "Courses of tiles up each slope (0 for a plain roof). 6 to 9 for chunky stylised shingles, 10 to 16 for a realistic roof."),
+        opt("tile_style", "string", "shingles", "\"shingles\": every course is cut into separate tiles with rounded lower corners, shifted half a tile from row to row, slightly uneven, in three tones (NAME_tiles, NAME_tiles_2, NAME_tiles_3). \"courses\": plain overlapping strips."),
+        opt("tile_width", "number", "0.85 x course height", "Width of one shingle."),
+        opt("sag", "number", "0", "The ridge dips by this much in the middle: old, hand-made and fairy-tale roofs. About 3 to 8% of the width."),
+        opt("sweep", "number", "0", "The eaves kick up by this much so the slope curves like a witch's hat or a pagoda. About 5 to 15% of the roof height."),
+        opt("seed", "integer", "1", "Same seed, same shingle layout."),
         opt("tile_thickness", "number", "half the roof thickness", "How far each course stands up at its lower edge."),
         opt("tile_color", "color", "a darker roof colour", "Colour of the tile courses."),
-    ], r#"{"op":"roof","name":"roof","width":4,"depth":3,"type":"gable","pitch":45,"overhang":0.3,"tiles":10,"at":[0,0,2.6]}"#),
+    ], r#"{"op":"roof","name":"roof","width":4,"depth":3,"type":"gable","pitch":45,"overhang":0.3,"tiles":8,"sag":0.15,"sweep":0.12,"at":[0,0,2.6]}"#),
     op!("facade", "create", crate::procgen::op_facade, creates, "A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. Makes NAME (wall), NAME_trim, NAME_glass, NAME_door, NAME_shutters. The wall's outside face is at y = 0 looking to the front (-Y), base at z = 0, centred on x.", [
         opt("width", "number", "4", "Wall width."),
         opt("height", "number", "2.6", "Wall height to the eaves (all floors together)."),
@@ -1583,6 +1614,8 @@ pub static OPS: &[OpDef] = &[
         opt("door_width", "number", "fits the bay", "Door opening width."),
         opt("door_height", "number", "80% of a floor", "Door opening height."),
         opt("panes", "[columns,rows]", "[2,2]", "Glass panes per window, divided by glazing bars."),
+        opt("arch", "number", "0", "Arched window heads: 0 square, 1 a full half circle, 0.3 to 0.5 a shallow arch. The arch is cut through the wall and gets a curved frame and glass. Cottages, churches, stylised houses."),
+        opt("door_arch", "number", "same as arch", "Arched door head, 0 to 1."),
         opt("frame", "number", "scaled to the floor", "Frame bar width."),
         opt("shutters", "boolean", "false", "A shutter on each side of every window."),
         opt("between", "number", "0", "For a side wall that runs between two others: their thickness. The wall is shortened by that much at each end so the corners do not overlap."),
@@ -1592,7 +1625,7 @@ pub static OPS: &[OpDef] = &[
         opt("glass_color", "color", "pale blue", "Glass."),
         opt("door_color", "color", "wood", "Door leaf."),
         opt("shutter_color", "color", "green", "Shutters."),
-    ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"shutters":true}"#),
+    ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
     op!("loft", "create", h4::op_loft, creates, "One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. Each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. Use it instead of stacking boxes and cylinders.", [
         opt("sections", "object[]", "none", "Cross-sections in order along the axis: {\"at\": position along the axis, \"size\": [half width, half depth], \"offset\": [u, v] centre shift (optional), \"square\": 0 round to 1 boxy (optional)}. For axis z the size is [x, y]; for axis y it is [x, z]; for axis x it is [y, z]."),
         opt("rings", "[[x,y,z],...][]", "none", "Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order."),

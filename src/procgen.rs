@@ -144,14 +144,21 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     let bottom = crowns.iter().map(|c| c.0.z - c.1.z * 0.7).fold(f64::MAX, f64::min);
     let h = if custom { top.max(1e-3) } else { h };
     let trunk_h = a.pos("trunk_height", bottom.max(h * 0.12))?;
-    let step = h / a.int_or("resolution", 34)?.clamp(10, 90) as f64;
-    let twigs = a.int_or("twigs", 260)?.clamp(10, 3000) as usize;
-    let trunk_r = a.pos("trunk_radius", h * 0.045)?;
-    let gnarl = a.num_or("gnarl", 0.25)?.clamp(0.0, 1.5);
+    // Stylised: the chunky, hand-made look of game and concept art. Fewer, fatter, more crooked branches
+    // fused into one smooth skin, and a small number of big leaves.
+    let sty = match a.str("style")? {
+        None | Some("realistic") => false,
+        Some("stylised") | Some("stylized") => true,
+        Some(o) => return Err(err("E_PARAM", format!("tree: 'style' is \"realistic\" or \"stylised\", got \"{o}\""))),
+    };
+    let step = h / a.int_or("resolution", if sty { 24 } else { 34 })?.clamp(10, 90) as f64;
+    let twigs = a.int_or("twigs", if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
+    let trunk_r = a.pos("trunk_radius", h * if sty { 0.085 } else { 0.045 })?;
+    let gnarl = a.num_or("gnarl", if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
     let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
     let seg = a.int_or("segments", 10)?.clamp(4, 24);
-    let leaves = a.int_or("leaves", 320)?.min(6000) as usize;
-    let leaf_size = a.pos("leaf_size", h * 0.07)?;
+    let leaves = a.int_or("leaves", if sty { 150 } else { 320 })?.min(6000) as usize;
+    let leaf_size = a.pos("leaf_size", h * if sty { 0.2 } else { 0.07 })?;
     let root_count = a.int_or("roots", 5)?.min(12);
     guard("tree", twigs * 40 + leaves * 10)?;
 
@@ -239,7 +246,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         return Err(err("E_NO_OP", "tree: the branches could not reach the crown volumes").hint("put the crown above and near the trunk top, or raise 'reach'"));
     }
     // Pipe model: a branch's cross-section is the sum of its children's (exponent about 2.4).
-    let ex = a.num_or("taper", 2.4)?.clamp(1.6, 3.5);
+    let ex = a.num_or("taper", if sty { 1.9 } else { 2.4 })?.clamp(1.6, 3.5);
     for i in (0..nodes.len()).rev() {
         if nodes[i].kids.is_empty() {
             nodes[i].r = 1.0;
@@ -249,7 +256,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
     }
     let scale = trunk_r / nodes[0].r;
-    let twig_r = (scale).max(h * 0.0022);
+    let twig_r = (scale).max(h * if sty { 0.012 } else { 0.0022 });
     for n in &mut nodes {
         n.r = (n.r * scale).max(twig_r);
     }
@@ -322,9 +329,34 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     for i in 0..root_count {
         let ang = (i as f64 + rng.range(-0.3, 0.3)) / root_count as f64 * std::f64::consts::TAU;
         let d = V3::new(ang.cos(), ang.sin(), 0.0);
-        let len = trunk_r * rng.range(2.6, 4.2);
-        let path = [V3::new(0.0, 0.0, fz * 0.9), d * trunk_r * 0.9 + V3::Z * fz * 0.45, d * len * 0.6 + V3::Z * fz * 0.12, d * len - V3::Z * fz * 0.05];
-        wood.append(&prim::tube(&path, &[trunk_r * 0.55, trunk_r * 0.5, trunk_r * 0.3, trunk_r * 0.08], (seg * 2 / 3).max(5), false, true));
+        let len = trunk_r * rng.range(2.4, 3.6);
+        // Roots leave the trunk above the ground, arch down and run out along it.
+        let side = V3::new(-d.y, d.x, 0.0) * rng.range(-0.5, 0.5);
+        let path = [V3::new(0.0, 0.0, fz * 1.6), d * trunk_r * 0.8 + V3::Z * fz * 1.0, d * trunk_r * 1.5 + V3::Z * fz * 0.45, (d + side * 0.4) * len * 0.72 + V3::Z * trunk_r * 0.3, (d + side) * len + V3::Z * trunk_r * 0.1];
+        wood.append(&prim::tube(&path, &[trunk_r * 0.6, trunk_r * 0.6, trunk_r * 0.48, trunk_r * 0.3, trunk_r * 0.1], (seg * 2 / 3).max(6), false, true));
+    }
+    let mut fused = false;
+    if a.bool_or("fuse", sty)? {
+        // One skin: joints between trunk, branches and roots are rounded and hidden faces removed.
+        let res = a.int_or("skin_resolution", 130)?.clamp(40, 260) as usize;
+        let mut one = crate::remesh::voxel_remesh(&wood, res, 2);
+        // Cut flat at the ground: a leaning trunk dips its base ring under it.
+        if one.bbox().is_some_and(|b| b.0.z < -1e-6) {
+            if let Ok(t) = crate::boolean::trim(&one, V3::ZERO, V3::Z) {
+                if t.num_faces() > 0 {
+                    one = crate::ops::triangulated(&t);
+                }
+            }
+        }
+        let budget = a.int_or("max_triangles", 9000)? as usize;
+        if budget >= 200 && one.num_triangles() > budget {
+            one = crate::ops::decimate(&one, budget);
+            crate::ops::cleanup(&mut one, 1e-16);
+        }
+        if one.num_faces() > 0 {
+            wood = one;
+            fused = true;
+        }
     }
     // Leaves on the thin ends, turned by the golden angle from one to the next.
     let mut leaf_mesh = Mesh::new();
@@ -341,10 +373,11 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             let dir = (out * 0.85 + axis * 0.45 - V3::Z * droop * 0.5).normalize_or_zero();
             let len = leaf_size * rng.range(0.7, 1.15);
             let base = n.p - axis * step * rng.next();
-            let path = [base, base + dir * len * 0.5 + V3::Z * len * 0.06, base + dir * len - V3::Z * len * droop * 0.15];
+            let path = [base, base + dir * len * 0.35 + V3::Z * len * 0.05, base + dir * len * 0.7 + V3::Z * len * 0.03, base + dir * len - V3::Z * len * droop * 0.15];
             let wide = dir.cross(V3::Z);
             let wide = if wide.length() > 0.1 { wide.normalize() } else { hx };
-            leaf_mesh.append(&prim::tube_flat(&path, &[len * 0.07, len * 0.2, len * 0.02], 4, false, true, 0.14, Some(wide)));
+            let lw = if sty { 0.34 } else { 0.2 };
+            leaf_mesh.append(&prim::tube_flat(&path, &[len * 0.07, len * lw, len * lw * 0.8, len * 0.03], if sty { 6 } else { 4 }, false, true, 0.12, Some(wide)));
         }
     }
     let wood_color = a.color("color")?.unwrap_or([0.36, 0.25, 0.16]);
@@ -352,6 +385,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     let made = add_part(s, a, &name, wood, wood_color, Some(50.0))?;
     let mut extra = json!({
         "branches": tubes,
+        "style": if sty { "stylised" } else { "realistic" },
+        "one_skin": fused,
         "twig_ends": ends.len(),
         "method": "space colonisation skeleton, pipe-model radii, golden-angle leaves",
         "crown": crowns.iter().map(|c| json!({"center": [r3(c.0.x), r3(c.0.y), r3(c.0.z)], "size": [r3(c.1.x), r3(c.1.y), r3(c.1.z)]})).collect::<Vec<_>>(),
@@ -496,20 +531,53 @@ pub fn op_roof(s: &mut Session, a: &Args) -> R {
         }
         o => return Err(err("E_PARAM", format!("roof: unknown type \"{o}\"")).hint("gable (two slopes, the usual house), hip (four slopes), pyramid (four slopes to a point: towers), shed (one slope: lean-tos), gambrel (barn: steep then shallow), mansard (steep on all four sides)")),
     }
-    let turn = |p: V3| if ridge_y { V3::new(-p.y, p.x, p.z) } else { p };
+    // Old and hand-made roofs are not flat: the ridge sags in the middle and the slopes sweep out at the eaves.
+    let sag = a.num_or("sag", 0.0)?;
+    let sweep = a.num_or("sweep", 0.0)?;
+    let span = (ridge_z - ze).max(1e-9);
+    let bent = sag != 0.0 || sweep != 0.0;
+    let warp = |p: V3| -> V3 {
+        let f = ((p.z - ze) / span).clamp(0.0, 1.0);
+        // No sag at or beyond the end walls, so gable tops still meet the roof.
+        let u = (p.x / (w * 0.5)).clamp(-1.0, 1.0);
+        let q = V3::new(p.x, p.y, p.z - sag * (1.0 - u * u) * f + sweep * (1.0 - f) * (1.0 - f));
+        if ridge_y { V3::new(-q.y, q.x, q.z) } else { q }
+    };
     let mut m = Mesh::new();
+    let cuts = if bent { 8 } else { 1 };
     for p in &planes {
-        let base = m.positions.len() as u32;
-        for q in p {
-            m.add_vert(turn(*q));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        let up = if n.z > 0.999 { V3::Y } else { (V3::Z - n * n.z).normalize_or_zero() };
+        let ac = n.cross(up).normalize_or_zero();
+        let rng_of = |d: V3| p.iter().fold((f64::MAX, f64::MIN), |acc, q| (acc.0.min(q.dot(d)), acc.1.max(q.dot(d))));
+        let ((u0, u1), (a0, a1)) = (rng_of(up), rng_of(ac));
+        for i in 0..cuts {
+            let strip = if cuts == 1 { p.clone() } else { clip_band(p, up, u0 + (u1 - u0) * i as f64 / cuts as f64, u0 + (u1 - u0) * (i + 1) as f64 / cuts as f64) };
+            for k in 0..cuts {
+                let cell = if cuts == 1 { strip.clone() } else { clip_band(&strip, ac, a0 + (a1 - a0) * k as f64 / cuts as f64, a0 + (a1 - a0) * (k + 1) as f64 / cuts as f64) };
+                if cell.len() < 3 {
+                    continue;
+                }
+                let base = m.positions.len() as u32;
+                for q in &cell {
+                    m.add_vert(warp(*q));
+                }
+                m.push_face(&(0..cell.len() as u32).map(|i| base + i).collect::<Vec<_>>());
+            }
         }
-        m.push_face(&(0..p.len() as u32).map(|i| base + i).collect::<Vec<_>>());
     }
-    crate::ops::weld(&mut m, 1e-7);
+    crate::ops::weld(&mut m, 1e-6);
+    crate::ops::cleanup(&mut m, 1e-16);
     crate::ops::solidify(&mut m, thick, -1.0);
-    // Courses of tiles or shingles: stepped strips up every slope.
+    // Tiles: overlapping courses up every slope, each course cut into separate shingles.
     let rows = a.int_or("tiles", 0)?.min(200);
-    let mut tiles = Mesh::new();
+    let style = a.str("tile_style")?.unwrap_or("shingles");
+    if !["shingles", "courses"].contains(&style) {
+        return Err(err("E_PARAM", "roof: 'tile_style' is \"shingles\" (separate tiles, slightly uneven, three tones) or \"courses\" (plain overlapping strips)"));
+    }
+    let mut tiles = [Mesh::new(), Mesh::new(), Mesh::new()];
+    let mut rng = Rng((a.int_or("seed", 1)? as u64).wrapping_mul(0x9E3779B97F4A7C15) + 0x55AA);
+    let mut count = 0usize;
     if rows > 0 {
         let tt = a.pos("tile_thickness", thick * 0.5)?;
         for p in &planes {
@@ -519,60 +587,139 @@ pub fn op_roof(s: &mut Session, a: &Args) -> R {
             }
             // Up-slope direction: steepest ascent inside the plane.
             let up = (V3::Z - n * n.z).normalize_or_zero();
+            let ac = n.cross(up).normalize_or_zero();
             let (lo, hi) = p.iter().fold((f64::MAX, f64::MIN), |acc, q| (acc.0.min(q.dot(up)), acc.1.max(q.dot(up))));
-            let per = ((hi - lo) / (thick.max(1e-9) * 0.0 + (hi - lo) / rows as f64)).round().max(1.0) as u32;
-            let dt = (hi - lo) / per as f64;
-            for k in 0..per {
+            let (c0, c1) = p.iter().fold((f64::MAX, f64::MIN), |acc, q| (acc.0.min(q.dot(ac)), acc.1.max(q.dot(ac))));
+            let dt = (hi - lo) / rows as f64;
+            let tw = a.pos("tile_width", dt * 0.85)?;
+            for k in 0..rows {
                 // Each course overlaps the one below.
-                let (t0, t1) = (lo + k as f64 * dt - if k > 0 { dt * 0.12 } else { 0.0 }, lo + (k + 1) as f64 * dt);
+                let (t0, t1) = (lo + k as f64 * dt - if k > 0 { dt * 0.18 } else { 0.0 }, lo + (k + 1) as f64 * dt);
                 let strip = clip_band(p, up, t0, t1);
                 if strip.len() < 3 {
                     continue;
                 }
-                let base = tiles.positions.len() as u32;
-                let cnt = strip.len() as u32;
-                for q in &strip {
-                    tiles.add_vert(turn(*q + n * tt * 0.05));
+                let mut pieces: Vec<(Vec<V3>, f64, usize)> = vec![];
+                if style == "courses" {
+                    pieces.push((strip, 0.0, 0));
+                } else {
+                    // Alternate courses are shifted by half a tile, like real shingles.
+                    let mut x = c0 - if k % 2 == 1 { tw * 0.5 } else { 0.0 };
+                    while x < c1 {
+                        let w = tw * rng.range(0.85, 1.15);
+                        let mut tile = clip_band(&strip, ac, x + tw * 0.03, x + w - tw * 0.03);
+                        x += w;
+                        if tile.len() < 3 {
+                            continue;
+                        }
+                        // Round the two lower corners.
+                        for d in [(ac - up).normalize(), (-ac - up).normalize()] {
+                            let far = tile.iter().map(|q| q.dot(d)).fold(f64::MIN, f64::max);
+                            let cut = clip_band(&tile, d, f64::MIN / 4.0, far - tw.min(dt) * 0.16);
+                            if cut.len() >= 3 {
+                                tile = cut;
+                            }
+                        }
+                        pieces.push((tile, rng.range(-0.07, 0.07) * dt, (rng.next() * 3.0) as usize % 3));
+                    }
                 }
-                for q in &strip {
-                    // A wedge: thick at the lower edge, thin where the next course covers it.
-                    let f = ((q.dot(up) - t0) / (t1 - t0)).clamp(0.0, 1.0);
-                    tiles.add_vert(turn(*q + n * tt * (1.0 - 0.75 * f)));
-                }
-                tiles.push_face(&(0..cnt).rev().map(|i| base + i).collect::<Vec<_>>());
-                tiles.push_face(&(0..cnt).map(|i| base + cnt + i).collect::<Vec<_>>());
-                for i in 0..cnt {
-                    let j = (i + 1) % cnt;
-                    tiles.push_face(&[base + i, base + j, base + cnt + j, base + cnt + i]);
+                for (poly, slip, tone) in pieces {
+                    let t = &mut tiles[tone];
+                    let base = t.positions.len() as u32;
+                    let cnt = poly.len() as u32;
+                    let lift = tt * rng.range(0.8, 1.25);
+                    for q in &poly {
+                        t.add_vert(warp(*q - up * slip + n * tt * 0.05));
+                    }
+                    for q in &poly {
+                        // A wedge: thick at the lower edge, thin where the next course covers it.
+                        let f = ((q.dot(up) - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                        t.add_vert(warp(*q - up * slip + n * lift * (1.0 - 0.75 * f)));
+                    }
+                    t.push_face(&(0..cnt).rev().map(|i| base + i).collect::<Vec<_>>());
+                    t.push_face(&(0..cnt).map(|i| base + cnt + i).collect::<Vec<_>>());
+                    for i in 0..cnt {
+                        let j = (i + 1) % cnt;
+                        t.push_face(&[base + i, base + j, base + cnt + j, base + cnt + i]);
+                    }
+                    count += 1;
                 }
             }
         }
-        if ridge_y {
-            crate::ops::recalc_normals(&mut tiles);
+        for t in &mut tiles {
+            crate::ops::recalc_normals(t);
         }
     }
-    if ridge_y {
-        crate::ops::recalc_normals(&mut m);
-    }
+    crate::ops::recalc_normals(&mut m);
     let color = a.color("color")?.unwrap_or([0.45, 0.22, 0.16]);
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({
         "type": kind,
-        "ridge_height": r3(ridge_z),
-        "eave_z": r3(ze),
+        "ridge_height": r3(ridge_z - sag),
+        "eave_z": r3(ze + sweep),
         "ridge_along": if ridge_y { "y" } else { "x" },
         "note": "z = 0 of the roof is the top of the walls at the wall line; move it with 'at': [x, y, wall_height]. A gable roof leaves the two end triangles open: close them with the gable walls (a five-point `prism`, or `facade` with 'gable')",
     });
-    if !tiles.positions.is_empty() {
-        let tc = a.color("tile_color")?.unwrap_or([color[0] * 0.85, color[1] * 0.85, color[2] * 0.85]);
-        let tn = add_part(s, a, &format!("{name}_tiles"), tiles, tc, None)?;
-        extra["tiles_object"] = json!(tn);
+    if count > 0 {
+        let tc = a.color("tile_color")?.unwrap_or([color[0] * 1.25, color[1] * 1.2, color[2] * 1.15]);
+        let shade = |k: f32| [(tc[0] * k).min(1.0), (tc[1] * k).min(1.0), (tc[2] * k).min(1.0)];
+        let mut names = vec![];
+        for (i, (t, k)) in tiles.into_iter().zip([1.0f32, 0.84, 1.14]).enumerate() {
+            if t.positions.is_empty() {
+                continue;
+            }
+            let nm = if i == 0 { format!("{name}_tiles") } else { format!("{name}_tiles_{}", i + 1) };
+            names.push(add_part(s, a, &nm, t, shade(k), None)?);
+        }
+        extra["tiles_objects"] = json!(names);
+        extra["tiles"] = json!(count);
     }
-    extra["next"] = json!("add a ridge cap (`tube` or thin box along the ridge), bargeboards on the gable edges, a chimney, and a slight sag with `reshape` for an old roof. Individual tiles: `array` one tile along a course");
+    extra["next"] = json!("add a ridge cap (`tube` or thin box along the ridge), bargeboards on the gable edges and a chimney. For an old or fairy-tale roof pass 'sag' (ridge dips in the middle) and 'sweep' (eaves kick up and out)");
     done(s, a, &made, extra)
 }
 
 // ------------------------------------------------------------------ facade
+
+/// Points of a circular arch over the chord x0..x1 at height zs, rising by `rise` in the middle, left to right.
+fn arch_pts(x0: f64, x1: f64, zs: f64, rise: f64, n: usize) -> Vec<(f64, f64)> {
+    let hw = (x1 - x0) * 0.5;
+    let rise = rise.clamp(1e-6, hw);
+    let r = (hw * hw + rise * rise) / (2.0 * rise);
+    let (cx, cz) = ((x0 + x1) * 0.5, zs + rise - r);
+    let half = (hw / r).clamp(-1.0, 1.0).asin();
+    (0..=n).map(|i| {
+        let a = -half + 2.0 * half * i as f64 / n as f64;
+        (cx + r * a.sin(), cz + r * a.cos())
+    }).collect()
+}
+
+/// A flat outline in the wall plane (x, z) given thickness from y0 to y1.
+fn xz_prism(pts: &[(f64, f64)], y0: f64, y1: f64) -> Mesh {
+    let mut m = Mesh::new();
+    let n = pts.len() as u32;
+    for y in [y0, y1] {
+        for p in pts {
+            m.add_vert(V3::new(p.0, y, p.1));
+        }
+    }
+    m.push_face(&(0..n).collect::<Vec<_>>());
+    m.push_face(&(0..n).rev().map(|i| n + i).collect::<Vec<_>>());
+    for i in 0..n {
+        let j = (i + 1) % n;
+        m.push_face(&[i, n + i, n + j, j]);
+    }
+    if m.signed_volume() < 0.0 {
+        m.flip();
+    }
+    m
+}
+
+/// The band between two arches (outer above inner, same point count), with thickness: an arched frame head.
+fn arch_band(outer: &[(f64, f64)], inner: &[(f64, f64)], y0: f64, y1: f64) -> Mesh {
+    let mut ring: Vec<(f64, f64)> = outer.to_vec();
+    ring.extend(inner.iter().rev());
+    xz_prism(&ring, y0, y1)
+}
 
 pub fn op_facade(s: &mut Session, a: &Args) -> R {
     no_anchor(a)?;
@@ -612,8 +759,12 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     if gable != 0.0 && !(3.0..=80.0).contains(&gable) {
         return Err(err("E_PARAM", "facade: 'gable' is the roof pitch in degrees (3 to 80) for a triangular top on this wall"));
     }
-    // Openings as rectangles (x0, x1, z0, z1, is_door).
+    // Arched heads: 0 is square, 1 a full half circle, in between a shallower arch.
+    let arch = a.num_or("arch", 0.0)?.clamp(0.0, 1.0);
+    let door_arch = a.num_or("door_arch", arch)?.clamp(0.0, 1.0);
+    // Openings as rectangles (x0, x1, z0, z1, is_door); an arched one stops at the spring line and `rises` holds its arch height.
     let mut open: Vec<(f64, f64, f64, f64, bool)> = vec![];
+    let mut rises: Vec<f64> = vec![];
     for f in 0..floors {
         for b in 0..bays {
             if skip.contains(&(f, b)) {
@@ -622,9 +773,13 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             let cx = -w * 0.5 + (b as f64 + 0.5) * bw;
             let z = f as f64 * fh;
             if f == 0 && door == Some(b) {
-                open.push((cx - dw * 0.5, cx + dw * 0.5, 0.0, dh, true));
+                let rise = (door_arch * dw * 0.5).min(dh * 0.6);
+                open.push((cx - dw * 0.5, cx + dw * 0.5, 0.0, dh - rise, true));
+                rises.push(rise);
             } else {
-                open.push((cx - ww * 0.5, cx + ww * 0.5, z + sill, z + sill + wh, false));
+                let rise = (arch * ww * 0.5).min(wh * 0.6);
+                open.push((cx - ww * 0.5, cx + ww * 0.5, z + sill, z + sill + wh - rise, false));
+                rises.push(rise);
             }
         }
     }
@@ -685,6 +840,18 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
         }
     }
     wall.compact();
+    // Arched heads are cut out of the wall above the square part of each opening.
+    for (o, rise) in open.iter().zip(&rises) {
+        if *rise <= 0.0 {
+            continue;
+        }
+        let mut pts = arch_pts(o.0, o.1, o.3, *rise, 12);
+        let lap = t * 0.05;
+        pts.push((o.1, o.3 - lap));
+        pts.push((o.0, o.3 - lap));
+        let cutter = xz_prism(&pts, -t, t * 2.0);
+        wall = crate::boolean::boolean(&wall, &cutter, crate::boolean::BoolOp::Difference).map_err(|e| err("E_GEOMETRY", format!("facade: cutting an arch failed: {e}")))?;
+    }
     let mut top = hgt;
     if gable != 0.0 {
         let rise = w * 0.5 * gable.to_radians().tan();
@@ -704,21 +871,33 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     let (mut trim, mut glass, mut doors, mut shut) = (Mesh::new(), Mesh::new(), Mesh::new(), Mesh::new());
     let b = |m: &mut Mesh, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64| m.append(&box_mesh(V3::new(x0, y0, z0), V3::new(x1, y1, z1)));
     let proud = 0.02 * u;
-    for o in &open {
+    for (o, rise) in open.iter().zip(&rises) {
         let (x0, x1, z0, z1, is_door) = *o;
+        let arched = *rise > fwid * 1.2;
         // Frame bars sit inside the opening and stand a little proud of the wall.
         b(&mut trim, x0, x0 + fwid, -proud, t * 0.55, z0, z1);
         b(&mut trim, x1 - fwid, x1, -proud, t * 0.55, z0, z1);
-        b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z1 - fwid, z1);
-        // Lintel over the opening.
-        b(&mut trim, x0 - 0.07 * u, x1 + 0.07 * u, -proud * 1.5, t * 0.3, z1, z1 + 0.11 * u);
+        // Where the head of the frame ends: the top bar, or the spring line of an arch.
+        let head = if arched { 0.0 } else { fwid };
+        if arched {
+            let (outer, inner) = (arch_pts(x0, x1, z1, *rise, 12), arch_pts(x0 + fwid, x1 - fwid, z1, *rise - fwid, 12));
+            trim.append(&arch_band(&outer, &inner, -proud, t * 0.55));
+            // Glass or door leaf fills the arch.
+            let fill = if is_door { &mut doors } else { &mut glass };
+            let (y0, y1) = if is_door { (t * 0.4, t * 0.55) } else { (t * 0.42, t * 0.46) };
+            fill.append(&xz_prism(&inner, y0, y1));
+        } else {
+            b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z1 - fwid, z1);
+            // Lintel over the opening.
+            b(&mut trim, x0 - 0.07 * u, x1 + 0.07 * u, -proud * 1.5, t * 0.3, z1, z1 + 0.11 * u);
+        }
         if is_door {
-            b(&mut doors, x0 + fwid, x1 - fwid, t * 0.4, t * 0.55, z0, z1 - fwid);
+            b(&mut doors, x0 + fwid, x1 - fwid, t * 0.4, t * 0.55, z0, z1 - head);
             // Plank lines and a handle.
             let planks = ((x1 - x0) / (0.16 * u)).round().max(2.0) as usize;
             for k in 1..planks {
                 let x = x0 + fwid + (x1 - x0 - 2.0 * fwid) * k as f64 / planks as f64;
-                b(&mut trim, x - 0.004 * u, x + 0.004 * u, t * 0.4 - 0.004 * u, t * 0.4, z0 + 0.02 * u, z1 - fwid - 0.02 * u);
+                b(&mut trim, x - 0.004 * u, x + 0.004 * u, t * 0.4 - 0.004 * u, t * 0.4, z0 + 0.02 * u, z1 - head - 0.02 * u);
             }
             b(&mut trim, x1 - fwid - 0.12 * u, x1 - fwid - 0.07 * u, t * 0.4 - 0.05 * u, t * 0.4, z0 + (z1 - z0) * 0.45, z0 + (z1 - z0) * 0.45 + 0.05 * u);
             // Step.
@@ -727,7 +906,7 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z0, z0 + fwid);
             // Sill sticks out and is wider than the window.
             b(&mut trim, x0 - 0.06 * u, x1 + 0.06 * u, -0.09 * u, t * 0.3, z0 - 0.05 * u, z0);
-            let (ix0, ix1, iz0, iz1) = (x0 + fwid, x1 - fwid, z0 + fwid, z1 - fwid);
+            let (ix0, ix1, iz0, iz1) = (x0 + fwid, x1 - fwid, z0 + fwid, z1 - head);
             let bar = fwid * 0.45;
             for k in 1..panes.0 {
                 let x = ix0 + (ix1 - ix0) * k as f64 / panes.0 as f64;

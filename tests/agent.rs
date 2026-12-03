@@ -641,4 +641,24 @@ fn generators_and_vertex_rules() {
         assert_eq!(i["topology"]["watertight"], true, "{kind} tiles: {i}");
     }
     assert!(fail(&mut s, json!({"op": "roof", "type": "dome"})) == "E_PARAM");
+    // Stylised variants: one fused trunk skin, a sagging swept roof with separate shingles, arched openings.
+    let r = run(&mut s, json!({"op": "tree", "name": "toon", "style": "stylised", "leaves": 40, "skin_resolution": 70, "max_triangles": 3000, "at": [40, 0, 0]}));
+    assert_eq!(r["one_skin"], true, "{r}");
+    assert!(r["result"]["triangles"].as_u64().unwrap() <= 3000, "{r}");
+    let r = run(&mut s, json!({"op": "roof", "name": "old", "width": 4, "depth": 3, "tiles": 6, "sag": 0.2, "sweep": 0.2, "at": [50, 0, 0]}));
+    assert!(r["tiles"].as_u64().unwrap() > 30 && r["tiles_objects"].as_array().unwrap().len() == 3, "{r}");
+    assert_eq!(r["result"]["watertight"], true, "{r}");
+    let r = run(&mut s, json!({"op": "facade", "name": "arched", "width": 4, "bays": 2, "door": 0, "arch": 1, "at": [60, 0, 0]}));
+    assert_eq!(r["result"]["watertight"], true, "{r}");
+    assert!(r["result"]["triangles"].as_u64().unwrap() > 100, "the arches should be cut into the wall: {r}");
+    // Prism along other axes, and transform says which pivot it used.
+    let r = run(&mut s, json!({"op": "prism", "name": "side", "points": [[0, 0], [2, 0], [1, 1]], "height": 0.5, "axis": "x", "at": [70, 0, 0]}));
+    let sz = r["result"]["size"].as_array().unwrap();
+    assert!((sz[0].as_f64().unwrap() - 0.5).abs() < 1e-9 && (sz[2].as_f64().unwrap() - 1.0).abs() < 1e-9, "{r}");
+    let i = run(&mut s, json!({"op": "inspect", "object": "side"}));
+    assert!(i["volume"].as_f64().unwrap() > 0.0, "{i}");
+    let r = run(&mut s, json!({"op": "prism", "name": "frontal", "points": [[0, 0], [2, 0], [1, 1]], "height": 0.5, "axis": "y", "at": [80, 0, 0]}));
+    assert!((r["result"]["size"][1].as_f64().unwrap() - 0.5).abs() < 1e-9, "{r}");
+    let r = run(&mut s, json!({"op": "transform", "object": "side", "rotate": [0, 0, 90]}));
+    assert!(r["pivot_note"].is_string(), "{r}");
 }
