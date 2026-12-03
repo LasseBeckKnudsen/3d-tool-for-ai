@@ -1041,7 +1041,7 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
     if (after - before).abs() <= before.abs() * 1e-9 {
         extra["warning"] = json!("the volume did not change: the tool probably does not overlap the target. Check positions with `measure`");
     }
-    if before > 0.0 && after < before * 0.55 {
+    if matches!(a.str("mode")?, Some("difference" | "subtract" | "cut")) && before > 0.0 && after < before * 0.55 {
         extra["removed"] = json!(format!("{:.0}% of the volume is gone. If that was not meant, the cutter is much larger than the hole it should make: a cutter that nearly slices the part in two leaves thin bridges, and those show up as self_intersections. Size the cutter to the hole (for a wheel arch: a cylinder as wide as the tyre, not the full car width on both sides at once)", (1.0 - after / before) * 100.0));
     }
     let (tb, ta) = (s.mesh(name)?.num_triangles(), m.num_triangles());
@@ -1875,6 +1875,7 @@ pub static OPS: &[OpDef] = &[
         opt("leaf_pitch", "number", "-35", "Degrees the blades of the outer leaves point above level. Negative hangs them tip-down so their upper faces show from the side, as most houseplants hold them; positive lifts the tips. Inner leaves stand 25 degrees higher."),
         opt("spread", "number", "60", "Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat."),
         opt("stem_radius", "number", "0.02 x height", "Thickness of the stems."),
+        opt("stem_segments", "integer", "4", "Sides round each stem, 3 to 12. A stem costs 8 x this in triangles."),
         opt("leaf_segments", "integer", "6", "Divisions along a blade; 3 for low-poly."),
         opt("pot", "boolean", "true", "Add a pot with a rim and soil (objects NAME_pot, NAME_soil)."),
         opt("pot_height", "number", "0.32 x height", "Height of the pot."),
@@ -1890,6 +1891,7 @@ pub static OPS: &[OpDef] = &[
         opt("cuts", "integer", "7, or 9 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
+        opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. For boulders that are clearly several masses split by cracks."),
         opt("cracks", "integer", "0, or 2 with outline", "Thin V-shaped creases cut across the largest visible faces, the dark lines a drawn rock has. 1 to 3 on a boulder; about 10 triangles each. 0 turns them off."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),

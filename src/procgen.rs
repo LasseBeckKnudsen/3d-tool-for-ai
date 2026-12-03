@@ -210,7 +210,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         Some(o) => return Err(err("E_PARAM", format!("tree: 'style' is \"realistic\" or \"stylised\", got \"{o}\""))),
     };
     let step = h / a.int_or("resolution", if sty { 24 } else { 34 })?.clamp(10, 90) as f64;
-    let twigs = a.int_or("twigs", if clumpy { 22 } else if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
+    let twigs = a.int_or("twigs", if clumpy { 12 } else if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
     let trunk_r = a.pos("trunk_radius", h * if clumpy { 0.11 } else if sty { 0.085 } else { 0.045 })?;
     let gnarl = a.num_or("gnarl", if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
     let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
@@ -467,7 +467,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         for (ci, (c, sz)) in crowns.iter().enumerate() {
             let n = ((total as f64 * vols[ci] / vt).round() as usize).max(1);
-            let small = sz.min_element();
+            // Clump size from the two smaller radii, so a wide flat crown still fills without gaps.
+            let small = (sz.min_element() + (sz.x + sz.y + sz.z - sz.min_element() - sz.max_element())) * 0.5;
             for k in 0..n {
                 // Golden-spiral directions over the upper three quarters of the crown; the first clump is the cap.
                 let zc = if n == 1 { 0.3 } else { 1.0 - 1.45 * k as f64 / (n - 1) as f64 };
@@ -1249,6 +1250,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     };
     let soil_z = pot_h * 0.9;
     let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
+    let stem_sides = a.int_or("stem_segments", 4)?.clamp(3, 12) as u32;
     let face_toward = a.vec3("face_toward")?.filter(|v| v.length() > 1e-9).map(|v| v.normalize());
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
@@ -1269,12 +1271,12 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         // The stem: up out of the soil, then over to the blade, as one even arch.
         let hor = V3::new(tip.x - b0.x, tip.y - b0.y, 0.0);
         let knee = b0 + V3::Z * (tip.z - b0.z).max(len * 0.1) * 1.05 + hor * 0.25;
-        let arch: Vec<V3> = (0..=5).map(|k| {
-            let t = k as f64 / 5.0;
+        let arch: Vec<V3> = (0..=4).map(|k| {
+            let t = k as f64 / 4.0;
             b0 * (1.0 - t) * (1.0 - t) + knee * 2.0 * t * (1.0 - t) + tip * t * t
         }).collect();
-        let radii: Vec<f64> = (0..=5).map(|k| stem_r * (1.2 - 0.08 * k as f64)).collect();
-        stems.append(&prim::tube(&arch, &radii, 5, false, true));
+        let radii: Vec<f64> = (0..=4).map(|k| stem_r * (1.2 - 0.1 * k as f64)).collect();
+        stems.append(&prim::tube(&arch, &radii, stem_sides, false, true));
         let mut side = d.cross(V3::Z).normalize_or_zero();
         let mut up = side.cross(d);
         if let Some(ft) = face_toward {
@@ -1360,6 +1362,18 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         parts.push(add_part(s, a, &format!("{name}_soil"), soil, [0.25, 0.17, 0.12], None)?);
     }
     let tris: usize = parts.iter().filter_map(|p| s.mesh(p).ok()).map(|m| m.num_triangles()).sum();
+    // Leaves read off a front picture tend to end up in one plane: say so.
+    let flat = placed.as_ref().filter(|p| p.len() >= 3).map_or(false, |p| {
+        let (xl, xh) = p.iter().fold((f64::MAX, f64::MIN), |m, q| (m.0.min(q.x), m.1.max(q.x)));
+        let (yl, yh) = p.iter().fold((f64::MAX, f64::MIN), |m, q| (m.0.min(q.y), m.1.max(q.y)));
+        yh - yl < (xh - xl) * 0.5
+    });
+    if flat {
+        return done(s, a, &made, json!({
+            "parts": parts, "triangles_all_parts": tris,
+            "warning": "the leaves lie almost in one plane: the y values in `leaf_at` span less than half of what the x values do, so the plant is a flat fan from the side. A real plant is as deep as it is wide: move about a third of the leaves to the back (positive y) and a third to the front (negative y)",
+        }));
+    }
     done(s, a, &made, json!({
         "parts": parts, "triangles_all_parts": tris,
         "layout": "the pot stands on z = 0 at the origin; stems rise from the soil and arch outward all round, inner leaves upright, outer leaves leaning out by `spread` degrees",
@@ -1625,6 +1639,11 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
     };
     let cuts = if outline.is_some() && !a.has("cuts") { 9 } else { cuts };
+    // With an outline the stone's size is the outline's, whatever `size` says: cracks and moss scale with it.
+    let size = match pts.iter().fold(None, |b: Option<(V3, V3)>, p| Some(b.map_or((*p, *p), |(l, h)| (l.min(*p), h.max(*p))))) {
+        Some((l, h)) if outline.is_some() => (h - l).max(V3::splat(1e-6)),
+        _ => size,
+    };
     let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.
@@ -1644,8 +1663,98 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
             }
         }
     }
+    // Blocks: the stone as several lumps grown out of one core, each with its own planes, so deep creases run
+    // where they meet and the outline is knobbly. Still one closed solid.
+    let blocks = a.int_or("blocks", 1)?.clamp(1, 8) as usize;
+    if let (Some(o), true) = (&outline, blocks > 1) {
+        let n = o.len() as f64;
+        let (cx, cz) = (o.iter().map(|p| p.0).sum::<f64>() / n, o.iter().map(|p| p.1).sum::<f64>() / n);
+        let depth = size.y;
+        let span = size.x.max(size.z);
+        // The core: the chiselled stone, pulled in a little so the lumps stand proud of it.
+        for p in &mut m.positions {
+            *p = V3::new(cx + (p.x - cx) * 0.9, p.y * 0.8, cz + (p.z - cz) * 0.9);
+        }
+        // Seeds spread over the outline; each lump is the part of the outline nearest its seed, a little overgrown.
+        let inside = |x: f64, z: f64| {
+            let mut c = false;
+            for i in 0..o.len() {
+                let (a, b) = (o[i], o[(i + 1) % o.len()]);
+                if (a.1 > z) != (b.1 > z) && x < (b.0 - a.0) * (z - a.1) / (b.1 - a.1) + a.0 {
+                    c = !c;
+                }
+            }
+            c
+        };
+        let mut seeds: Vec<(f64, f64)> = Vec::new();
+        let mut tries = 0;
+        while seeds.len() < blocks && tries < 400 {
+            tries += 1;
+            let q = (cx + rng.range(-0.5, 0.5) * size.x, cz + rng.range(-0.5, 0.5) * size.z);
+            let gap = span * (0.9 - tries as f64 * 0.002) / (blocks as f64).sqrt();
+            if inside(q.0, q.1) && seeds.iter().all(|s| ((s.0 - q.0).powi(2) + (s.1 - q.1).powi(2)).sqrt() > gap) {
+                seeds.push(q);
+            }
+        }
+        for (i, sd) in seeds.iter().enumerate() {
+            let mut poly: Vec<(f64, f64)> = o.clone();
+            for (j, ot) in seeds.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                // Keep the side of the bisector nearer this seed, pushed out so neighbours overlap.
+                let (nx, nz) = (ot.0 - sd.0, ot.1 - sd.1);
+                let l = (nx * nx + nz * nz).sqrt().max(1e-9);
+                let (nx, nz) = (nx / l, nz / l);
+                let lim = (sd.0 + ot.0) * 0.5 * nx + (sd.1 + ot.1) * 0.5 * nz + span * 0.05;
+                let mut out: Vec<(f64, f64)> = Vec::new();
+                for k in 0..poly.len() {
+                    let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+                    let (dp, dq) = (p.0 * nx + p.1 * nz - lim, q.0 * nx + q.1 * nz - lim);
+                    if dp <= 0.0 {
+                        out.push(p);
+                    }
+                    if (dp < 0.0) != (dq < 0.0) && (dp - dq).abs() > 1e-12 {
+                        let t = dp / (dp - dq);
+                        out.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+                    }
+                }
+                poly = out;
+            }
+            if poly.len() < 3 {
+                continue;
+            }
+            let (bx, bz) = (poly.iter().map(|p| p.0).sum::<f64>() / poly.len() as f64, poly.iter().map(|p| p.1).sum::<f64>() / poly.len() as f64);
+            let (d, shift) = (depth * rng.range(0.7, 1.0), depth * rng.range(-0.1, 0.1));
+            let mut v = Vec::new();
+            for p in &poly {
+                v.push(V3::new(p.0, shift + d * rng.range(-0.15, 0.15), p.1));
+                for side in [-1.0, 1.0] {
+                    let k = rng.range(0.5, 0.8);
+                    v.push(V3::new(bx + (p.0 - bx) * k, shift + side * d * rng.range(0.4, 0.5), bz + (p.1 - bz) * k));
+                }
+            }
+            let Ok(mut b) = crate::boolean::convex_hull(&v) else { continue };
+            for _ in 0..3 {
+                let u = rng.unit();
+                let nrm = V3::new(u.x * 0.9, if u.y < 0.0 { -1.0 } else { 1.0 }, u.z.abs() * 0.7 + 0.05).normalize();
+                let c0 = V3::new(bx, shift, bz);
+                let reach = b.positions.iter().map(|p| (*p - c0).dot(nrm)).fold(f64::MIN, f64::max);
+                if let Ok(t) = crate::boolean::trim(&b, c0 + nrm * reach * rng.range(0.75, 0.92), -nrm) {
+                    if t.num_faces() >= 4 {
+                        b = t;
+                    }
+                }
+            }
+            match crate::boolean::boolean(&m, &b, crate::boolean::BoolOp::Union) {
+                Ok(u) if u.num_faces() >= 4 => m = u,
+                _ => {}
+            }
+        }
+        m = crate::ops::merge_coplanar(&m, 0.5);
+    }
     // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
-    let cracks = a.int_or("cracks", if outline.is_some() { 2 } else { 0 })?.clamp(0, 12) as usize;
+    let cracks = a.int_or("cracks", if outline.is_some() && blocks < 2 { 2 } else { 0 })?.clamp(0, 12) as usize;
     let big = size.max_element();
     for _ in 0..cracks {
         // A crease across one of the large faces: pick the face by area, among those a viewer sees.
