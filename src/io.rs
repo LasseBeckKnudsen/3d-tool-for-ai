@@ -19,6 +19,15 @@ pub struct Named<'a> {
 pub struct Imported {
     pub name: Option<String>,
     pub mesh: Mesh,
+    /// Colour and material read from the file (GLB only).
+    pub look: Option<Look>,
+}
+
+pub struct Look {
+    pub color: [f32; 3],
+    pub mat: crate::material::Material,
+    /// Embedded base colour image: (file bytes, is PNG).
+    pub image: Option<(Vec<u8>, bool)>,
 }
 
 fn to_y_up(p: V3) -> V3 {
@@ -318,8 +327,8 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
 pub fn import(data: &[u8], format: &str, y_up: bool) -> Result<Vec<Imported>, String> {
     let mut objs = match format {
         "obj" => import_obj(data)?,
-        "stl" => vec![Imported { name: None, mesh: import_stl(data)? }],
-        "ply" => vec![Imported { name: None, mesh: import_ply(data)? }],
+        "stl" => vec![Imported { name: None, mesh: import_stl(data)?, look: None }],
+        "ply" => vec![Imported { name: None, mesh: import_ply(data)?, look: None }],
         "glb" => import_glb(data)?,
         other => return Err(format!("unsupported import format '{other}'. Supported: glb, obj, stl, ply")),
     };
@@ -399,7 +408,7 @@ fn import_obj(data: &[u8]) -> Result<Vec<Imported>, String> {
             }
             mesh.compact();
             mesh.sanitize();
-            Imported { name, mesh }
+            Imported { name, mesh, look: None }
         })
         .collect())
 }
@@ -676,13 +685,32 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
         }
         let Some(mi) = node.get("mesh").and_then(|m| m.as_u64()) else { continue };
         let Some(mesh) = meshes.get(mi as usize) else { continue };
-        let mut m = Mesh::new();
-        for prim in mesh.get("primitives").and_then(|p| p.as_array()).unwrap_or(&empty) {
+        let prims = mesh.get("primitives").and_then(|p| p.as_array()).unwrap_or(&empty);
+        let node_name = node.get("name").or(mesh.get("name")).and_then(|n| n.as_str()).map(String::from);
+        // One object per material, so every part keeps its own colour and look.
+        let mut parts: Vec<(Option<u64>, Mesh, Vec<[f32; 2]>, bool)> = Vec::new();
+        for prim in prims {
             if prim.get("mode").and_then(|m| m.as_u64()).unwrap_or(4) != 4 {
                 continue; // points, lines and strips carry no surface
             }
             let Some(pa) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(|p| p.as_u64()) else { continue };
             let pos = read(pa as usize)?;
+            let mat_id = prim.get("material").and_then(|m| m.as_u64());
+            let slot = match parts.iter().position(|p| p.0 == mat_id) {
+                Some(i) => i,
+                None => {
+                    parts.push((mat_id, Mesh::new(), Vec::new(), true));
+                    parts.len() - 1
+                }
+            };
+            let (_, m, uvs, uv_ok) = &mut parts[slot];
+            let tex = match prim.get("attributes").and_then(|a| a.get("TEXCOORD_0")).and_then(|p| p.as_u64()) {
+                Some(t) => Some(read(t as usize)?).filter(|t| t.len() == pos.len() && t.iter().all(|r| r.len() >= 2)),
+                None => None,
+            };
+            if tex.is_none() {
+                *uv_ok = false;
+            }
             let base = m.num_verts() as u32;
             for p in &pos {
                 if p.len() < 3 {
@@ -700,17 +728,93 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             for t in idx.chunks_exact(3) {
                 if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
                     m.push_face(&[base + t[0], base + t[1], base + t[2]]);
+                    if let Some(tx) = &tex {
+                        for &i in t {
+                            let r = &tx[i as usize];
+                            // glTF puts the texture origin at the top left.
+                            uvs.push([r[0] as f32, 1.0 - r[1] as f32]);
+                        }
+                    }
                 }
             }
         }
-        if world.determinant() < 0.0 {
-            m.flip();
+        let many = parts.len() > 1;
+        for (pi, (mat_id, mut m, uvs, uv_ok)) in parts.into_iter().enumerate() {
+            if world.determinant() < 0.0 {
+                m.flip();
+            }
+            let faces = m.num_faces();
+            crate::ops::weld(&mut m, 0.0);
+            if uv_ok && world.determinant() >= 0.0 && m.num_faces() == faces && uvs.len() == faces * 3 {
+                m.uvs = uvs;
+            }
+            let mj = mat_id.and_then(|i| arr("materials").get(i as usize));
+            let look = mj.map(|mj| glb_look(&doc, mj, bin));
+            let name = match (&node_name, many) {
+                (Some(n), true) => Some(mj.and_then(|m| m.get("name")).and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| format!("{n}_{}", pi + 1))),
+                (n, _) => n.clone(),
+            };
+            out.push(Imported { name, mesh: m, look });
         }
-        crate::ops::weld(&mut m, 0.0);
-        let name = node.get("name").or(mesh.get("name")).and_then(|n| n.as_str()).map(String::from);
-        out.push(Imported { name, mesh: m });
     }
     Ok(out)
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Read a glTF material back into kiln's colour and material.
+fn glb_look(doc: &serde_json::Value, mj: &serde_json::Value, bin: &[u8]) -> Look {
+    let mut mat = crate::material::Material::default();
+    let pbr = &mj["pbrMetallicRoughness"];
+    let f = |v: &serde_json::Value, d: f32| v.as_f64().map(|x| x as f32).unwrap_or(d);
+    let mut color = [0.8f32; 3];
+    if let Some(c) = pbr["baseColorFactor"].as_array() {
+        for k in 0..3 {
+            color[k] = linear_to_srgb(f(&c[k.min(c.len() - 1)], 1.0));
+        }
+        if c.len() > 3 {
+            mat.opacity = f(&c[3], 1.0);
+        }
+    } else {
+        color = [1.0; 3];
+    }
+    mat.metallic = f(&pbr["metallicFactor"], 1.0);
+    mat.roughness = f(&pbr["roughnessFactor"], 1.0);
+    mat.double_sided = mj["doubleSided"].as_bool().unwrap_or(false);
+    if let Some(e) = mj["emissiveFactor"].as_array().filter(|e| e.len() == 3) {
+        let strength = f(&mj["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"], 1.0);
+        let lin = [f(&e[0], 0.0), f(&e[1], 0.0), f(&e[2], 0.0)];
+        let peak = lin.iter().cloned().fold(0.0f32, f32::max);
+        if peak > 0.0 {
+            // Below full strength the factor was scaled down; undo that so the hue survives.
+            let k = if strength > 1.0 { 1.0 } else { peak };
+            mat.emission = [linear_to_srgb(lin[0] / k), linear_to_srgb(lin[1] / k), linear_to_srgb(lin[2] / k)];
+            mat.emission_strength = if strength > 1.0 { strength } else { k };
+        }
+    }
+    match mj["alphaMode"].as_str() {
+        Some("MASK") => mat.cutout = Some(f(&mj["alphaCutoff"], 0.5)),
+        Some("BLEND") => {}
+        _ => mat.opacity = 1.0,
+    }
+    let mut image = None;
+    if let Some(ti) = pbr["baseColorTexture"]["index"].as_u64() {
+        let src = doc["textures"][ti as usize]["source"].as_u64();
+        let img = src.map(|s| &doc["images"][s as usize]);
+        let view = img.and_then(|i| i["bufferView"].as_u64()).map(|v| &doc["bufferViews"][v as usize]);
+        if let Some(v) = view {
+            let (o, l) = (v["byteOffset"].as_u64().unwrap_or(0) as usize, v["byteLength"].as_u64().unwrap_or(0) as usize);
+            if let Some(b) = bin.get(o..o + l) {
+                image = Some((b.to_vec(), b.starts_with(b"\x89PNG")));
+                // A white factor means the texture carries the colour untinted.
+                mat.tint = color.iter().any(|c| *c < 0.99);
+            }
+        }
+    }
+    Look { color, mat, image }
 }
 
 /// Kiln colours are sRGB (hex colours look as written); glTF stores base colour as linear.

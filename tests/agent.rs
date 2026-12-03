@@ -473,3 +473,41 @@ fn shapes_from_a_picture() {
     run(&mut s, json!({"op": "trace", "image": "fig.png", "region": 2, "height": 2, "colors": 2, "name": "head", "resolution": 60}));
     assert_eq!(fail(&mut s, json!({"op": "trace", "image": "fig.png", "region": 9, "height": 2, "colors": 2})), "E_NOT_FOUND");
 }
+
+#[test]
+fn fixes_from_the_second_comparison() {
+    let mut s = session("round2");
+    // Several objects move as one rigid group; a trailing * matches by prefix.
+    run(&mut s, json!({"op": "box", "name": "arm", "size": [1, 0.2, 0.2], "at": [1, 0, 1]}));
+    run(&mut s, json!({"op": "box", "name": "arm_hand", "size": [0.2, 0.2, 0.2], "at": [1.6, 0, 1]}));
+    let r = run(&mut s, json!({"op": "transform", "objects": ["arm*"], "rotate": [0, 0, 90], "pivot": [0.5, 0, 1]}));
+    assert_eq!(r["moved_as_one"], true);
+    let r = run(&mut s, json!({"op": "measure", "object": "arm_hand"}));
+    let c = &r["center"];
+    assert!((c[0].as_f64().unwrap() - 0.5).abs() < 1e-6 && (c[1].as_f64().unwrap() - 1.1).abs() < 1e-6, "{r}");
+    assert_eq!(fail(&mut s, json!({"op": "transform", "objects": ["leg*"], "translate": [1, 0, 0]})), "E_NOT_FOUND");
+    // A bevel that is too wide says which width would work.
+    run(&mut s, json!({"op": "box", "name": "b", "size": [1, 1, 1]}));
+    let e = s.exec(&json!({"op": "bevel", "object": "b", "width": 0.9, "segments": 3})).unwrap_err();
+    assert!(e.hint.unwrap_or_default().contains("works here"));
+    // A close-up keeps the rest of the scene in the picture.
+    let r = run(&mut s, json!({"op": "render", "focus": ["arm_hand"], "views": ["front"], "size": 96, "path": "close.png"}));
+    assert_eq!(r["objects"].as_array().unwrap().len(), 3);
+    // A GLB comes back with its colours, glow and textures.
+    run(&mut s, json!({"op": "reset"}));
+    run(&mut s, json!({"op": "draw_texture", "path": "leaf.png", "size": 32, "shapes": [{"circle": [0.5, 0.5, 0.4], "color": "#4f8a2b"}]}));
+    run(&mut s, json!({"op": "plane", "name": "leaf", "size": [0.3, 0.4]}));
+    run(&mut s, json!({"op": "unwrap", "object": "leaf", "method": "planar"}));
+    run(&mut s, json!({"op": "material", "object": "leaf", "texture": "leaf.png", "double_sided": true}));
+    run(&mut s, json!({"op": "box", "name": "lamp", "size": [1, 1, 1], "at": [2, 0, 0], "color": "#ff8800"}));
+    run(&mut s, json!({"op": "material", "object": "lamp", "emission": "#ffcc66"}));
+    run(&mut s, json!({"op": "export", "path": "look.glb"}));
+    run(&mut s, json!({"op": "reset"}));
+    run(&mut s, json!({"op": "import", "path": "look.glb"}));
+    let r = run(&mut s, json!({"op": "inspect", "object": "leaf"}));
+    assert_eq!(r["material"]["double_sided"], true, "{r}");
+    assert_eq!(r["material"]["cutout"], 0.5, "{r}");
+    assert!(r["material"]["texture"].as_str().unwrap().contains("kiln_textures"));
+    let r = run(&mut s, json!({"op": "inspect", "object": "lamp"}));
+    assert!(r["material"]["emission"].is_array(), "{r}");
+}

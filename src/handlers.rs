@@ -341,9 +341,39 @@ fn op_hull(s: &mut Session, a: &Args) -> R {
 
 // ------------------------------------------------------------------ object
 
+/// 'object' or 'objects'; a name ending in * matches every object that starts with the part before it.
+fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnError> {
+    let given = match (a.str("object")?, a.strings("objects")?) {
+        (Some(o), None) => vec![o.to_string()],
+        (None, Some(l)) if !l.is_empty() => l,
+        _ => return Err(err("E_MISSING_PARAM", format!("{}: give 'object' or 'objects'", a.op))),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for g in given {
+        if let Some(prefix) = g.strip_suffix('*') {
+            let hits: Vec<String> = s.scene.names().into_iter().filter(|n| n.starts_with(prefix)).collect();
+            if hits.is_empty() {
+                return Err(err("E_NOT_FOUND", format!("{}: no object name starts with '{prefix}'", a.op)).hint(format!("objects: {}", s.scene.names().join(", "))));
+            }
+            names.extend(hits);
+        } else {
+            s.mesh(&g)?;
+            names.push(g);
+        }
+    }
+    names.dedup();
+    Ok(names)
+}
+
 fn op_transform(s: &mut Session, a: &Args) -> R {
-    let name = object_name(a)?;
-    let (lo, hi) = s.mesh(name)?.bbox().ok_or_else(|| err("E_GEOMETRY", "transform: the object has no vertices"))?;
+    let names = group_names(s, a)?;
+    let mut bounds: Option<(V3, V3)> = None;
+    for n in &names {
+        if let Some((l, h)) = s.mesh(n)?.bbox() {
+            bounds = Some(bounds.map_or((l, h), |(a, b)| (a.min(l), b.max(h))));
+        }
+    }
+    let (lo, hi) = bounds.ok_or_else(|| err("E_GEOMETRY", "transform: the object has no vertices"))?;
     let pivot = match a.get("pivot") {
         None => (lo + hi) * 0.5,
         Some(Value::String(p)) => match p.as_str() {
@@ -367,8 +397,20 @@ fn op_transform(s: &mut Session, a: &Args) -> R {
         return Err(err("E_NO_OP", "transform: nothing to do").hint("give at least one of translate, move_to, rotate, scale"));
     }
     let mat = DMat4::from_translation(pivot + translate) * rot_matrix(rot) * DMat4::from_scale(scale) * DMat4::from_translation(-pivot);
-    s.mesh_mut(name)?.transform(&mat);
-    done(s, a, name, json!({}))
+    for n in &names {
+        s.mesh_mut(n)?.transform(&mat);
+    }
+    if names.len() == 1 {
+        return done(s, a, &names[0], json!({}));
+    }
+    let (mut l2, mut h2) = (V3::splat(f64::MAX), V3::splat(f64::MIN));
+    for n in &names {
+        if let Some((l, h)) = s.mesh(n)?.bbox() {
+            l2 = l2.min(l);
+            h2 = h2.max(h);
+        }
+    }
+    Ok(json!({"op": a.op, "objects": names, "moved_as_one": true, "bbox": {"min": v3json(l2), "max": v3json(h2)}}))
 }
 
 fn op_align(s: &mut Session, a: &Args) -> R {
@@ -535,25 +577,51 @@ fn op_bevel(s: &mut Session, a: &Args) -> R {
     if !before.watertight || !before.consistent_winding {
         return Err(err("E_GEOMETRY", "bevel: needs a closed mesh with consistent normals and no non-manifold edges").hint("run `inspect`, then `repair`, `weld`, `fill_holes` or `recalc_normals`"));
     }
-    let mut m = s.mesh(name)?.clone();
+    let src = s.mesh(name)?.clone();
+    let mut m = src.clone();
     let shortest = m.edges().iter().map(|e| (m.positions[e[0].a as usize] - m.positions[e[0].b as usize]).length()).fold(f64::INFINITY, f64::min);
-    let too_wide = || {
-        err("E_GEOMETRY", format!("bevel: width {width} is too large for this mesh; the result would fold over itself. The shortest edge is {shortest:.6}"))
-            .hint("use a width well under the shortest edge, raise `angle` so fewer edges are bevelled, or bevel the parts before a boolean rather than after")
+    // One attempt at a given width; None when the result folds or is worse than the input.
+    let attempt = |width: f64| -> Option<Mesh> {
+        let mut m = src.clone();
+        // Extra segments re-bevel the new edges with a shrinking width, which rounds the corner.
+        let (mut w, mut ang) = (width, angle);
+        for _ in 0..segments {
+            m = mo::bevel(&m, w, ang)?;
+            // Kept under the inradius of the small corner faces the previous pass made, or they fold.
+            w *= 0.3;
+            ang = (ang * 0.5).max(8.0);
+        }
+        // Never hand back a mesh that is worse than the one we were given.
+        let after = analysis::analyze(&m, &analysis::Options { self_intersections: m.num_triangles() <= 60_000, max_samples: 0 });
+        (after.watertight && after.consistent_winding && after.errors() <= before.errors()).then_some(m)
     };
-    // Extra segments re-bevel the new edges with a shrinking width, which rounds the corner.
-    let (mut w, mut ang) = (width, angle);
-    for _ in 0..segments {
-        m = mo::bevel(&m, w, ang).ok_or_else(too_wide)?;
-        // Kept under the inradius of the small corner faces the previous pass made, or they fold.
-        w *= 0.3;
-        ang = (ang * 0.5).max(8.0);
-    }
-    // Never hand back a mesh that is worse than the one we were given.
-    let after = analysis::analyze(&m, &analysis::Options { self_intersections: m.num_triangles() <= 60_000, max_samples: 0 });
-    if !after.watertight || !after.consistent_winding || after.errors() > before.errors() {
-        return Err(too_wide());
-    }
+    m = match attempt(width) {
+        Some(m) => m,
+        None => {
+            // Find the widest bevel that does work, so the caller is not left guessing.
+            let mut best: Option<f64> = None;
+            if src.num_triangles() <= 20_000 {
+                let (mut lo_w, mut hi_w) = (0.0, width);
+                for _ in 0..6 {
+                    let mid = (lo_w + hi_w) * 0.5;
+                    if attempt(mid).is_some() {
+                        best = Some(mid);
+                        lo_w = mid;
+                    } else {
+                        hi_w = mid;
+                    }
+                }
+            }
+            let e = err("E_GEOMETRY", format!("bevel: width {width} is too large for this mesh; the result would fold over itself. The shortest edge is {shortest:.6}"));
+            return Err(match best {
+                Some(b) => {
+                    let safe = (b * 0.95 * 1000.0).floor() / 1000.0;
+                    e.hint(format!("a width of {safe} works here with these settings; fewer `segments` or a higher `angle` allow more"))
+                }
+                None => e.hint("no smaller width worked either: raise `angle` so fewer edges are bevelled, use fewer `segments`, or bevel the parts before a boolean rather than after"),
+            });
+        }
+    };
     s.set_mesh(name, m)?;
     done(s, a, name, json!({}))
 }
@@ -1042,6 +1110,15 @@ fn op_render(s: &mut Session, a: &Args) -> R {
         (None, None) => opts.views,
     };
     opts.size = a.int_or("size", 512)?.clamp(64, 2048);
+    if let Some(focus) = a.strings("focus")? {
+        let mut b: Option<(V3, V3)> = None;
+        for n in &focus {
+            if let Some((l, h)) = s.mesh(n)?.bbox() {
+                b = Some(b.map_or((l, h), |(a, c)| (a.min(l), c.max(h))));
+            }
+        }
+        opts.frame = b;
+    }
     opts.wireframe = a.bool_or("wireframe", false)?;
     opts.issues = a.bool_or("issues", true)?;
     let mode_name = a.str("mode")?.unwrap_or("shaded");
@@ -1207,7 +1284,24 @@ fn op_import(s: &mut Session, a: &Args) -> R {
             (None, None, _) => stem.clone(),
         };
         let name = if s.scene.index(&wanted).is_some() { s.unique_name(&wanted) } else { wanted };
-        s.add(Some(&name), "import", o.mesh, None, false)?;
+        s.add(Some(&name), "import", o.mesh, o.look.as_ref().map(|l| l.color), false)?;
+        if let Some(look) = o.look {
+            let mut mat = look.mat;
+            if let Some((bytes, png)) = look.image {
+                let dir = s.base_dir.join("kiln_textures");
+                let file = dir.join(format!("{stem}_{}.{}", i + 1, if png { "png" } else { "jpg" }));
+                if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, &bytes).is_ok() {
+                    mat.texture = crate::material::Texture::from_bytes(&file, bytes).ok().map(std::sync::Arc::new);
+                }
+            }
+            if mat.texture.is_none() {
+                mat.cutout = None;
+                mat.tint = false;
+            }
+            if let Some(ix) = s.scene.index(&name) {
+                s.scene.objects[ix].1.mat = mat;
+            }
+        }
         out.push(json!({"object": name, "result": s.brief(&name)}));
     }
     Ok(json!({"op": "import", "format": fmt, "converted_from_y_up": y_up, "objects": out}))
@@ -1392,7 +1486,7 @@ pub static OPS: &[OpDef] = &[
         req("object", "string", "Object to copy. Model it at the origin with its base at z = 0 and its outward side along +Z. It is removed unless keep_source is set."),
         req("on", "string", "Object whose surface receives the copies. It is not changed."),
         opt("count", "integer", "100", "Number of copies."),
-        opt("faces", "selection", "all", "Limit the copies to part of the target, e.g. \"top\" or {\"normal\": [0,0,1], \"tolerance\": 60}."),
+        opt("faces", "selection", "all", "Limit the copies to part of the target, e.g. \"top\" or {\"normal\": [0,0,1], \"angle\": 60}."),
         opt("scale", "number|[min,max]", "1", "Size of each copy, or a range to pick from."),
         opt("align", "string", "normal", "normal: each copy's +Z follows the surface. up: copies stay upright. random: any direction."),
         opt("spin", "number", "360", "Random turn about the copy's own Z, in degrees of total range. 0 keeps every copy facing the same way."),
@@ -1414,13 +1508,14 @@ pub static OPS: &[OpDef] = &[
         opt("threshold", "number", "40", "Background separation, as in trace."),
     ], r#"{"op":"carve","front":"car_front.png","right":"car_side.png","height":1.4,"name":"car"}"#),
     // ---- object
-    op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
-        OBJ,
+    op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
+        opt("object", "string", "none", "One object."),
+        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff."),
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
         opt("scale", "number|vec3", "1", "Scale factor(s) about the pivot. Negative mirrors (normals stay correct)."),
-        opt("pivot", "string|vec3", "center", "\"center\" (bounding-box centre), \"bottom\" (centre of the underside), \"origin\" (world origin) or [x, y, z]."),
+        opt("pivot", "string|vec3", "center", "\"center\" (bounding-box centre, of the whole group when there are several), \"bottom\" (centre of the underside), \"origin\" (world origin) or [x, y, z]."),
     ], r#"{"op":"transform","object":"arm","rotate":[0,45,0],"move_to":[1,0,2]}"#),
     op!("align", "object", op_align, mutates, "Position an object relative to another using bounding boxes. The reliable way to stack and attach parts without computing coordinates.", [
         OBJ,
@@ -1616,6 +1711,7 @@ pub static OPS: &[OpDef] = &[
     op!("render", "verify", op_render, reads, "Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.", [
         opt("objects", "string[]", "all", "Objects to draw."),
         opt("object", "string", "none", "Draw a single object."),
+        opt("focus", "string[]", "none", "Zoom in: fit the camera to these objects while still drawing everything else, e.g. [\"head\"] for a close-up of the face."),
         opt("views", "view[]|string", "[\"front\",\"right\",\"top\",\"iso\"]", "Views in the sheet: front, back, left, right, top, bottom, iso, or {\"azimuth\":deg,\"elevation\":deg}. Shortcuts: \"turntable\" (8 views around) and \"all\" (6 sides)."),
         opt("size", "integer", "512", "Pixels per view, 64 to 2048."),
         opt("wireframe", "boolean", "false", "Draw face edges to show topology."),
@@ -1862,4 +1958,4 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const CONVENTIONS: &str = "Z is up, right-handed; the front view looks along +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";
+pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";

@@ -19,6 +19,10 @@ pub struct Texture {
 impl Texture {
     pub fn load(path: &std::path::Path) -> Result<Texture, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        Texture::from_bytes(path, bytes)
+    }
+
+    pub fn from_bytes(path: &std::path::Path, bytes: Vec<u8>) -> Result<Texture, String> {
         let pic = imgcmp::load(&bytes)?;
         let png = bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n";
         let has_alpha = pic.px.iter().any(|p| p[3] < 250);

@@ -341,7 +341,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Object to copy. Model it at the origin with its base at z = 0 and its outward side along +Z. It is removed unless keep_source is set.</td></tr>
 <tr><td><code>on</code></td><td>string</td><td><span class="req">required</span></td><td>Object whose surface receives the copies. It is not changed.</td></tr>
 <tr><td><code>count</code></td><td>integer</td><td><code>100</code></td><td>Number of copies.</td></tr>
-<tr><td><code>faces</code></td><td>selection</td><td><code>all</code></td><td>Limit the copies to part of the target, e.g. &quot;top&quot; or {&quot;normal&quot;: [0,0,1], &quot;tolerance&quot;: 60}.</td></tr>
+<tr><td><code>faces</code></td><td>selection</td><td><code>all</code></td><td>Limit the copies to part of the target, e.g. &quot;top&quot; or {&quot;normal&quot;: [0,0,1], &quot;angle&quot;: 60}.</td></tr>
 <tr><td><code>scale</code></td><td>number|[min,max]</td><td><code>1</code></td><td>Size of each copy, or a range to pick from.</td></tr>
 <tr><td><code>align</code></td><td>string</td><td><code>normal</code></td><td>normal: each copy's +Z follows the surface. up: copies stay upright. random: any direction.</td></tr>
 <tr><td><code>spin</code></td><td>number</td><td><code>360</code></td><td>Random turn about the copy's own Z, in degrees of total range. 0 keeps every copy facing the same way.</td></tr>
@@ -377,14 +377,15 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div></details>
 </div>
 <div class="group" data-group><h3>Arrange <span class="count">10</span></h3><p class="small">Move, align, copy, combine and name whole objects.</p>
-<details class="op" data-op="transform move, rotate and scale an object. applied to the vertices immediately: there is no separate object transform to forget to apply. order: scale, rotate, then translate."><summary><code class="opname">transform</code><span class="sig"><b>object</b>, translate, move_to, rotate, scale, pivot</span><span class="sum">Move, rotate and scale an object. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.</span></summary>
+<details class="op" data-op="transform move, rotate and scale an object, or several as one rigid group. applied to the vertices immediately: there is no separate object transform to forget to apply. order: scale, rotate, then translate."><summary><code class="opname">transform</code><span class="sig">object, objects, translate, move_to, rotate, scale, pivot</span><span class="sum">Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
-<tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
+<tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>One object.</td></tr>
+<tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [&quot;arm_l*&quot;] moves arm_l, arm_l_hand, arm_l_cuff.</td></tr>
 <tr><td><code>translate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Relative move.</td></tr>
 <tr><td><code>move_to</code></td><td>vec3</td><td><code>none</code></td><td>Absolute position: moves the pivot to this point.</td></tr>
 <tr><td><code>rotate</code></td><td>vec3</td><td><code>[0,0,0]</code></td><td>Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X.</td></tr>
 <tr><td><code>scale</code></td><td>number|vec3</td><td><code>1</code></td><td>Scale factor(s) about the pivot. Negative mirrors (normals stay correct).</td></tr>
-<tr><td><code>pivot</code></td><td>string|vec3</td><td><code>center</code></td><td>&quot;center&quot; (bounding-box centre), &quot;bottom&quot; (centre of the underside), &quot;origin&quot; (world origin) or [x, y, z].</td></tr>
+<tr><td><code>pivot</code></td><td>string|vec3</td><td><code>center</code></td><td>&quot;center&quot; (bounding-box centre, of the whole group when there are several), &quot;bottom&quot; (centre of the underside), &quot;origin&quot; (world origin) or [x, y, z].</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;transform&quot;,&quot;object&quot;:&quot;arm&quot;,&quot;rotate&quot;:[0,45,0],&quot;move_to&quot;:[1,0,2]}</code></pre></details>
 <details class="op" data-op="align position an object relative to another using bounding boxes. the reliable way to stack and attach parts without computing coordinates."><summary><code class="opname">align</code><span class="sig"><b>object</b>, to, x, y, z, gap</span><span class="sum">Position an object relative to another using bounding boxes. The reliable way to stack and attach parts without computing coordinates.</span></summary>
@@ -712,10 +713,11 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>to</code></td><td>string</td><td><code>none</code></td><td>Second object.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;measure&quot;,&quot;object&quot;:&quot;lid&quot;,&quot;to&quot;:&quot;body&quot;}</code></pre></details>
-<details class="op" data-op="render render a labelled multi-view preview png. problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange."><summary><code class="opname">render</code><span class="sig">objects, object, views, size, wireframe, issues, axes, mode, highlight, color_by, section, beside, dimensions, labels, path</span><span class="sum">Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.</span></summary>
+<details class="op" data-op="render render a labelled multi-view preview png. problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange."><summary><code class="opname">render</code><span class="sig">objects, object, focus, views, size, wireframe, issues, axes, mode, highlight, color_by, section, beside, dimensions, labels, path</span><span class="sum">Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>objects</code></td><td>string[]</td><td><code>all</code></td><td>Objects to draw.</td></tr>
 <tr><td><code>object</code></td><td>string</td><td><code>none</code></td><td>Draw a single object.</td></tr>
+<tr><td><code>focus</code></td><td>string[]</td><td><code>none</code></td><td>Zoom in: fit the camera to these objects while still drawing everything else, e.g. [&quot;head&quot;] for a close-up of the face.</td></tr>
 <tr><td><code>views</code></td><td>view[]|string</td><td><code>[&quot;front&quot;,&quot;right&quot;,&quot;top&quot;,&quot;iso&quot;]</code></td><td>Views in the sheet: front, back, left, right, top, bottom, iso, or {&quot;azimuth&quot;:deg,&quot;elevation&quot;:deg}. Shortcuts: &quot;turntable&quot; (8 views around) and &quot;all&quot; (6 sides).</td></tr>
 <tr><td><code>size</code></td><td>integer</td><td><code>512</code></td><td>Pixels per view, 64 to 2048.</td></tr>
 <tr><td><code>wireframe</code></td><td>boolean</td><td><code>false</code></td><td>Draw face edges to show topology.</td></tr>
