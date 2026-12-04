@@ -198,6 +198,20 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
                 None => issues.remove(name),
             };
         }
+        // An open edge on a two-sided sheet (a card, a leaf, faces split off by colour) is intended, not an issue.
+        let names: Vec<String> = issues.keys().cloned().collect();
+        for n in names {
+            let sheet = s.scene.index(&n).map_or(false, |i| s.scene.objects[i].1.mat.double_sided);
+            if !sheet {
+                continue;
+            }
+            let kept: Vec<Value> = issues[&n].as_array().into_iter().flatten().filter(|x| !x.as_str().map_or(false, |t| t.starts_with("open_boundary"))).cloned().collect();
+            if kept.is_empty() {
+                issues.remove(&n);
+            } else {
+                issues.insert(n, json!(kept));
+            }
+        }
         let live = s.scene.names();
         issues.retain(|k, _| live.contains(k));
         let tris: usize = s.scene.objects.iter().map(|(_, o)| o.mesh.num_triangles()).sum();
@@ -250,6 +264,14 @@ fn shorten(result: &mut Value) {
             let mut o = json!({"op": r["op"], "object": r["object"].as_str().or(b["name"].as_str()).unwrap_or(""), "ok": true, "triangles": b["triangles"], "size": b["size"]});
             if b["issues"].as_array().map_or(false, |i| !i.is_empty()) {
                 o["issues"] = b["issues"].clone();
+            }
+            // Warnings are never cut: they are the lines a long batch must not lose.
+            for key in ["warning", "swallowed", "cut_off"] {
+                for src in [&b, &*r] {
+                    if let Some(w) = src.get(key) {
+                        o[key] = w.clone();
+                    }
+                }
             }
             *r = o;
             cut += 1;

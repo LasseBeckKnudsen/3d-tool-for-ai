@@ -490,6 +490,31 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
             s.scene.objects[ix].1.color = Some(if want_colors && palette.len() == 1 { palette[0] } else { fallback });
         }
     }
+    // A limb whose surface lies mostly inside its neighbours has been swallowed: a head inside a wide torso
+    // end, a face behind a beard. Nothing shows it except a close render, so say it here.
+    let mut swallowed: Vec<String> = Vec::new();
+    for (i, l) in limbs.iter().enumerate() {
+        if l.carve {
+            continue;
+        }
+        let (mut total, mut inside) = (0usize, 0usize);
+        for (k, c) in l.path.iter().enumerate() {
+            let (r, d) = (l.radii[k], l.depth[k]);
+            for off in [V3::new(r, 0.0, 0.0), V3::new(-r, 0.0, 0.0), V3::new(0.0, -r * d, 0.0), V3::new(0.0, r * d, 0.0), V3::new(0.0, 0.0, r), V3::new(0.0, 0.0, -r)] {
+                let pt = *c + off * 0.92;
+                total += 1;
+                if limbs.iter().enumerate().any(|(j, o)| j != i && !o.carve && limb_dist(o, pt, 1.0) < 0.0) {
+                    inside += 1;
+                }
+            }
+        }
+        if total > 0 && inside * 10 >= total * 7 {
+            swallowed.push(format!("{} ({}% inside other limbs)", l.name, inside * 100 / total));
+        }
+    }
+    if !swallowed.is_empty() {
+        v["swallowed"] = json!({"limbs": swallowed, "fix": "these limbs are mostly buried in their neighbours and will not show: move their points out (a head sits above the torso's end and a little forward, -y), make them wider, or shorten or narrow the limb that covers them. A limb ends in a round cap one radius past its last point"});
+    }
     v["limbs"] = limbs_json(&limbs);
     v["voxel_size"] = json!(r3(cell));
     v["outline_from_picture"] = json!(outline.is_some());

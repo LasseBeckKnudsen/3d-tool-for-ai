@@ -699,8 +699,20 @@ fn op_rename(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_color(s: &mut Session, a: &Args) -> R {
-    let name = object_name(a)?;
     let c = a.color("color")?;
+    // Several objects at once: `objects`, or a * pattern in `object`. Whole objects only.
+    if a.has("objects") || a.str("object")?.map_or(false, |o| o.contains('*')) {
+        if a.has("faces") {
+            return Err(err("E_PARAM", "color: `faces` works on one object at a time").hint("name a single object with `object`"));
+        }
+        let names = expand_names(s, a.op, a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])).unwrap_or_default())?;
+        for n in &names {
+            let i = s.scene.index(n).ok_or_else(|| s.not_found(n))?;
+            s.scene.objects[i].1.color = c;
+        }
+        return Ok(json!({"op": "color", "objects": names, "color": c}));
+    }
+    let name = object_name(a)?;
     if a.has("faces") {
         // Colour is per object, so coloured faces move into an object of their own.
         let sel = faces(s, a, name)?;
@@ -2119,7 +2131,7 @@ pub static OPS: &[OpDef] = &[
         opt("objects", "string[]", "none", "Several objects."),
     ], r#"{"op":"delete","object":"scratch"}"#),
     op!("rename", "object", op_rename, mutates, "Rename an object.", [OBJ, req("to", "string", "New unique name.")], r#"{"op":"rename","object":"box_1","to":"base"}"#),
-    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export. With `faces`, colour only part of it: those faces become an object of their own (two-tone facets, moss on the upward faces, a painted stripe, a dark underside).", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\"."), opt("faces", "selection", "none", "Only these faces: a list of face ids or a query such as {\"side\":\"+z\"} (faces looking up). They move into a new object."), opt("as", "string", "OBJECT_colored", "Name of the new object that takes the selected faces (a second use gets OBJECT_colored_2).")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
+    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export. With `faces`, colour only part of it: those faces become an object of their own (two-tone facets, moss on the upward faces, a painted stripe, a dark underside).", [opt("object", "string", "none", "The object to colour. A * pattern colours every match (wheel_*)."), opt("objects", "string[]", "none", "Several whole objects at once; * patterns work."), req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\"."), opt("faces", "selection", "none", "Only these faces: a list of face ids or a query such as {\"side\":\"+z\"} (faces looking up). They move into a new object."), opt("as", "string", "OBJECT_colored", "Name of the new object that takes the selected faces (a second use gets OBJECT_colored_2).")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
     op!("material", "object", h3::op_material, mutates, "Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.", [
         opt("object", "string", "none", "Object to change."),
         opt("objects", "string[]", "none", "Several objects at once."),
