@@ -181,6 +181,23 @@ fn apply_edit(limbs: &mut Vec<Limb>, key: &str, e: &Value) -> Result<(), crate::
                 p[2] += mv[2];
             }
         }
+        if let Some(pts) = e["path"].as_array() {
+            let mut path = Vec::new();
+            for q in pts.iter().map(nums) {
+                if q.len() != 3 {
+                    return Err(err("E_PARAM", format!("humanoid: limbs.{key}.path needs [x, y, z] points")));
+                }
+                path.push([q[0] * mirror, q[1], q[2]]);
+            }
+            if path.is_empty() {
+                return Err(err("E_PARAM", format!("humanoid: limbs.{key}.path needs at least one point")));
+            }
+            let n = path.len();
+            let resample = |v: &[f64]| (0..n).map(|i| v[(i * v.len().saturating_sub(1)) / n.saturating_sub(1).max(1)]).collect::<Vec<_>>();
+            l.radii = resample(&l.radii);
+            l.depth = resample(&l.depth);
+            l.path = path;
+        }
         if e.get("depth").is_some() {
             l.depth = per_point(e.get("depth"), l.path.len(), 1.0);
         }
@@ -224,6 +241,20 @@ pub fn op_humanoid(s: &mut Session, a: &Args) -> R {
         .ok_or_else(|| err("E_PARAM", format!("humanoid: no starting body '{base}'")).hint(format!("pick one of: {}", catalogue())))?;
     let height = a.pos("height", 1.8)?;
     let mut limbs: Vec<Limb> = t["limbs"].as_array().into_iter().flatten().map(|l| limb_from(l, "template")).collect::<Result<_, _>>()?;
+    // `height` sizes the starting body; head and legs knobs change the total from there
+    let (low, top) = extent(&limbs);
+    let k = height / (top - low).max(1e-6);
+    for l in limbs.iter_mut() {
+        for p in &mut l.path {
+            p[2] -= low;
+            for c in p.iter_mut() {
+                *c *= k;
+            }
+        }
+        for r in &mut l.radii {
+            *r *= k;
+        }
+    }
     if let Some(k) = a.num("legs")? {
         if !(0.4..=2.5).contains(&k) {
             return Err(err("E_PARAM", "humanoid: 'legs' must be between 0.4 and 2.5 (1 keeps the template's legs)"));
@@ -264,25 +295,12 @@ pub fn op_humanoid(s: &mut Session, a: &Args) -> R {
         }
     }
     let from = t["arms"].as_f64().unwrap_or(45.0);
-    if let Some(to) = a.num("arms")? {
-        if !(-30.0..=90.0).contains(&to) {
-            return Err(err("E_PARAM", "humanoid: 'arms' is the angle of the upper arms below horizontal in degrees, from -30 to 90 (0 is a T-pose)"));
-        }
-        pose_arms(&mut limbs, from, to);
+    // hands pressed to the thighs fuse into the hips, so the default keeps a little air under the arms
+    let to = a.num("arms")?.unwrap_or(from.min(72.0));
+    if !(-30.0..=90.0).contains(&to) {
+        return Err(err("E_PARAM", "humanoid: 'arms' is the angle of the upper arms below horizontal in degrees, from -30 to 90 (0 is a T-pose)"));
     }
-    let (low, top) = extent(&limbs);
-    let k = height / (top - low).max(1e-6);
-    for l in limbs.iter_mut() {
-        for p in &mut l.path {
-            p[2] -= low;
-            for c in p.iter_mut() {
-                *c *= k;
-            }
-        }
-        for r in &mut l.radii {
-            *r *= k;
-        }
-    }
+    pose_arms(&mut limbs, from, to);
     if let Some(edits) = a.get("limbs") {
         let m = edits.as_object().ok_or_else(|| err("E_PARAM", "humanoid: 'limbs' must be an object of limb name to edit, e.g. {\"Head\":{\"scale\":1.2},\"Hand\":{\"color\":\"#c08060\"}}"))?;
         for (k, e) in m {
@@ -309,17 +327,7 @@ pub fn op_humanoid(s: &mut Session, a: &Args) -> R {
             }
         }
     }
-    let (low, _) = extent(&limbs);
-    let scaled: Vec<Value> = limbs
-        .iter()
-        .map(|l| {
-            let mut m = l.clone();
-            for p in &mut m.path {
-                p[2] -= low;
-            }
-            limb_json(&m)
-        })
-        .collect();
+    let scaled: Vec<Value> = limbs.iter().map(limb_json).collect();
     let mut map: Map<String, Value> = Map::new();
     if !a.has("max_triangles") {
         map.insert("max_triangles".into(), json!(3000));

@@ -186,6 +186,20 @@ def fit(sample):
             if l['name'] == 'UpperLeg.L': p[1] += dyk * t
             elif l['name'] == 'LowerLeg.L': p[1] += dyk + (dya - dyk) * t
             elif l['name'] == 'Foot.L': p[1] += dya
+    # straighten the elbows front to back: forearms continue the upper arm's line seen from the side
+    def rot(a, b):
+        a = a / np.linalg.norm(a); b = b / np.linalg.norm(b); v = np.cross(a, b); c = a @ b
+        if np.linalg.norm(v) < 1e-9: return np.eye(3)
+        K_ = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+        return np.eye(3) + K_ + K_ @ K_ * (1 / (1 + c))
+    byname = {l['name']: l for l in limbs}
+    ua, la = byname['UpperArm.L'], byname['LowerArm.L']
+    e = np.array(la['path'][0]); u = np.array(ua['path'][-1]) - np.array(ua['path'][0]); f = np.array(la['path'][-1]) - e
+    uxz = np.hypot(u[0], u[2]); fxz = np.hypot(f[0], f[2])
+    want = np.array([f[0], u[1] / max(uxz, 1e-6) * fxz, f[2]])
+    R = rot(f, want)
+    for n in ('LowerArm.L', 'Hand.L'):
+        byname[n]['path'] = [list(map(float, e + R @ (np.array(p) - e))) for p in byname[n]['path']]
     # mirror left limbs to the right
     for l in list(limbs):
         if l['name'].endswith('.L'):
