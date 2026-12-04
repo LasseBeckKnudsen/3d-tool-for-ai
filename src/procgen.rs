@@ -604,7 +604,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             // One mass per crown volume: the ellipsoid itself, a little lumpy, so the crown has no holes.
             // Smaller clumps then ride on its upper and outer surface and scallop the outline.
             // Lumpy small clumps are 20-triangle clusters instead of 42-triangle balls: twice as many, smaller.
-            let mult = if lumpy > 0.0 { 2.0 } else { 1.0 };
+            let mult = if lumpy > 0.0 { 1.5 } else { 1.0 };
             let n = ((total as f64 * mult * vols[ci] / vt).round() as usize).max(2);
             let small = (sz.min_element() + (sz.x + sz.y + sz.z - sz.min_element() - sz.max_element())) * 0.5;
             let mut put = |centre: V3, rad: V3, sub: u32, rng: &mut Rng| {
@@ -648,7 +648,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let ring = (1.0 - zc * zc).max(0.0).sqrt();
                 let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3) + ci as f64;
                 let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
-                let r = small * rng.range(0.42, 0.62) * if lumpy > 0.0 { 0.75 } else { 1.0 };
+                let r = small * rng.range(0.42, 0.62) * if lumpy > 0.0 { 0.8 } else { 1.0 };
                 // Sticking out of the mass by about a third of its own size.
                 let centre = *c + V3::new(dir.x * sz.x, dir.y * sz.y, dir.z * sz.z) * 0.86 - dir * r * 0.3;
                 put(centre, V3::new(r, r, r * rng.range(0.72, 0.9)), 0, &mut rng);

@@ -552,29 +552,23 @@ pub fn llms_txt() -> String {
     t.push_str("# kiln\n\n> Headless 3D modelling for AI agents, made for game assets. JSON operations in; JSON results with a health check on every change, and labelled PNG previews out. One Rust binary with a CLI and an MCP server. Z up, metres, angles in degrees.\n\n");
     t.push_str("## The loop\n\n");
     for l in [
-        "Decide what the subject is and read its recipe: `kiln guide humanoid` (or creature, plant, building, nature, vehicle, environment, prop). `kiln guide tools` says which tool fits which job.",
-        "Triangles are a cost in games. There is no budget: every batch reports the total, and extra triangles must show in the render.",
-        "Build in batches: `kiln do '[...ops]' --project m.kiln`. Each change returns a health summary; read `hints`, `warnings`, `changes` and `stale`.",
-        "Save turns: every call is a turn. End a batch of changes with its checks ({\"op\":\"render\"}, {\"op\":\"contacts\"}, {\"op\":\"review\"}) in the same call, look up several operations or guides at once (`kiln ops loft tube`, `kiln guide vehicle game_asset`, or a list as name/topic), and do not re-read the scene after a change: the result already has it.",
-        "Look: {\"op\":\"render\"}. Check fit between parts: {\"op\":\"contacts\"}. Critique: {\"op\":\"review\"}.",
-        "Export: {\"op\":\"export\",\"path\":\"model.glb\"}. Re-export when a batch says the file is stale.",
+        "Read the proportions off the picture. `kiln guide tools` says which tool fits which job; `kiln guide plant` (or humanoid, creature, building, nature, vehicle, prop) is a short recipe.",
+        "Write the whole model as one JSON file, `{\"op\":\"reset\"}` first and `{\"op\":\"render\"}` last, and run it: `kiln run m.json --project m.kiln`. Look, edit the file, run again. Every call is a turn, so keep checks in the same batch.",
+        "Triangles are a cost and there is no budget: every batch reports the total, and extra triangles must show in the render.",
+        "Finish with `{\"op\":\"review\"}` and `{\"op\":\"export\",\"path\":\"model.glb\",\"merge\":true}`.",
     ] {
         t.push_str(&format!("- {l}\n"));
     }
-    t.push_str("\n## Commands\n\n");
-    for (c, d) in CLI {
-        t.push_str(&format!("- `{c}`: {d}\n"));
-    }
-    for (c, d) in CLI_FLAGS {
-        t.push_str(&format!("- `{c}`: {d}\n"));
-    }
+    t.push_str("\n## Conventions\n\n");
+    t.push_str(handlers::CONVENTIONS);
+    t.push_str("\n\nCommands: `kiln --help`.\n");
     t.push_str("\n## MCP tools\n\n");
     for tool in crate::mcp::tools().as_array().into_iter().flatten() {
         let desc = tool["description"].as_str().unwrap_or("");
         let first = desc.split(". ").next().unwrap_or(desc).trim_end_matches('.');
         t.push_str(&format!("- `{}`: {first}.\n", tool["name"].as_str().unwrap_or("")));
     }
-    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example. Create operations also take name?, at?, rotate?, anchor?, color?, replace?.\n");
+    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example (`--full` adds detailed advice). Create operations also take name?, at?, rotate?, anchor?, color?, replace?.\n");
     let mut group = "";
     for d in handlers::ops() {
         if d.group != group {
@@ -586,9 +580,8 @@ pub fn llms_txt() -> String {
         if d.params.iter().any(|p| !p.req) {
             sig.push("...".into());
         }
-        let first = d.summary.split(". ").next().unwrap_or(d.summary).trim_end_matches('.');
-        t.push_str(&format!("- {}({}): {first}.\n", d.name, sig.join(", ")));
+        t.push_str(&format!("- {}({}): {}.\n", d.name, sig.join(", "), handlers::index_line(d.summary)));
     }
-    t.push_str("\n## More\n\n- docs/reference.html: every tool, operation, check and the architecture.\n- skills/kiln/SKILL.md: a drop-in skill for agents.\n- `kiln guide TOPIC...`: playbooks as plain text.\n");
+    t.push_str("\nMore: docs/reference.html (every tool, check and the architecture), skills/kiln/SKILL.md.\n");
     t
 }

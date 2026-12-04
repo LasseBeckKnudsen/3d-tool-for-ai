@@ -10,73 +10,41 @@ const HELP: &str = r#"kiln - headless 3D modeling for AI agents. JSON in, JSON o
 
 USAGE
   kiln run [FILE|-] [--project P] [--dir D] [--no-atomic] [--full] [--pretty]
-      Run operations from a JSON file or stdin. The input is an array of
-      operations, one operation object, or {"ops": [...], "atomic": bool}.
-      Batches of more than 12 operations print a short result: full output
-      for checks and renders, a short form for each change. --full prints all.
-      Every batch of 2 or more starts with "at_a_glance": total triangles,
-      objects with mesh issues, and how many hints and warnings to read.
+      Run operations from a JSON file or stdin: an array of operations, one
+      operation, or {"ops": [...], "atomic": bool}. Long batches print a short
+      result per change (--full prints all) and start with "at_a_glance".
   kiln do '<json>' [--project P] [--dir D] [--pretty]
       Run operations given inline.
-  kiln ops [NAME...] [--json]
-      List every operation on one line each, or describe the named ones (or
-      "selection") in full. Plain text; --json gives the same as JSON.
-  kiln guide [TOPIC...]
-      Print playbooks as plain text, several at once: kiln guide building plant
-  kiln mcp [--project P] [--dir D]
-      Serve the Model Context Protocol on stdio.
-  kiln inspect FILE [--pretty]
-      Report statistics and issues for a mesh file (.glb .obj .stl .ply).
+  kiln ops [NAME...] [--full] [--json]
+      One line per operation, or the named ones (or "selection") with every
+      parameter and an example. --full adds each tool's detailed advice.
+  kiln guide [TOPIC...]       Short recipes: kiln guide tools plant
+  kiln mcp [--project P] [--dir D]   Serve the Model Context Protocol on stdio.
+  kiln inspect FILE           Statistics and issues for a .glb .obj .stl .ply.
   kiln render FILE [-o OUT.png] [--wireframe] [--size N]
-      Render a multi-view preview of a mesh file.
-  kiln convert IN OUT
-      Convert between mesh formats (.glb .obj .stl .ply).
-  kiln replay PROJECT [--pretty]
-      Rebuild a project from its operation log and report the result.
-  kiln reference
-      Print the HTML reference page (every tool, operation and the architecture).
-  kiln llms
-      Print llms.txt: a compact plain-text index of kiln for agents.
-  kiln logstats LOG [--pretty]
-      Totals over a call log: calls, failures, time, output size, operations.
+  kiln convert IN OUT         Between .glb .obj .stl .ply.
+  kiln replay PROJECT         Rebuild a project from its operation log.
+  kiln reference | llms       The HTML reference page, or llms.txt.
+  kiln logstats LOG           Totals over a --log call log.
 
 OPTIONS
-  --project P   Load the scene from P before running and save it afterwards, so
-                separate invocations continue the same model. Created if missing.
-                The scene stays between calls: to run a whole build script
-                again from the start, begin its batch with {\"op\":\"reset\"}
-                (or pass \"replace\": true on the parts you rebuild).
-  --dir D       Folder that every relative path inside an operation is taken
-                from (images, imports, exports, renders). Default: the current
-                directory. It is not the project file's folder: with
-                --project work/m.kiln and no --dir, "refs/a.jpg" is ./refs/a.jpg.
+  --project P   Load the scene from P and save it afterwards, so separate calls
+                continue the same model (created if missing). Start a build
+                script with {"op":"reset"} to run it again from scratch.
+  --dir D       Folder that relative paths in operations are taken from.
+                Default: the current directory, not the project's folder.
   --pretty      Indent the JSON output.
-  --full        Print every operation's full result, however long the batch.
-                Without it, a health summary that a later operation in the same
-                batch repeats for the same object is cut to its size.
-  --log FILE    Append every call (input, result, time) to FILE as one JSON
-                line each; for studying a run later. KILN_LOG=FILE does the same.
+  --log FILE    Append every call as one JSON line (also KILN_LOG=FILE).
+  Each agent or parallel part gets its own --project file.
 
 EXIT CODES
   0 success    1 an operation failed (details in the JSON)    2 bad usage
 
 START
-  Read the proportions off the picture, then pick tools: kiln guide tools
-  Short recipes per subject: kiln guide plant (or humanoid, creature,
-  building, nature, vehicle, prop). Each tool explains itself: kiln ops NAME
+  Read the proportions off the picture, then: kiln guide tools, and a recipe
+  (kiln guide plant, humanoid, creature, building, nature, vehicle, prop).
   Write the whole model as one JSON file (reset ... render), run it, look,
   edit, run again. Triangles are a cost and there is no budget: you judge.
-
-MANY INSTANCES
-  kiln has no server and no shared state: every call is its own process
-  (a few ms, about 13 MB). Give each agent, or each part built in parallel,
-  its own --project file. Calls on the same project file wait for each other.
-
-EXAMPLE
-  kiln do '[{"op":"box","name":"body","size":[2,1,1],"anchor":"bottom"},
-            {"op":"cylinder","name":"hole","radius":0.3,"height":3},
-            {"op":"boolean","object":"body","tool":"hole","mode":"difference"},
-            {"op":"render"},{"op":"export","path":"body.glb"}]'
 "#;
 
 struct Cli {
@@ -314,7 +282,7 @@ fn main() -> ExitCode {
             print!("{}", kiln::reference::html());
             ExitCode::SUCCESS
         }
-        "ops" if !c.json && !c.pretty => match handlers::describe_text(&c.positional) {
+        "ops" if !c.json && !c.pretty => match handlers::describe_text(&c.positional, c.full) {
             Ok(t) => {
                 print!("{t}");
                 ExitCode::SUCCESS

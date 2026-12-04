@@ -1754,6 +1754,11 @@ fn op_reset(s: &mut Session, _a: &Args) -> R {
 }
 
 fn op_ops(_s: &mut Session, a: &Args) -> R {
+    // Plain text, short unless "full": cheaper to read than the JSON catalogue.
+    if let Some(l) = a.strings("name")? {
+        let text = describe_text(&l, a.bool_or("full", false)?).map_err(|m| err("E_UNKNOWN_OP", m))?;
+        return Ok(json!({"op": "ops", "text": text}));
+    }
     // Several at once saves a call per operation looked up.
     match a.strings("name")? {
         Some(l) if l.len() > 1 => {
@@ -1936,7 +1941,7 @@ pub static OPS: &[OpDef] = &[
         opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
         opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
-        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass; with `lumpy` above 0 twice as many 20-triangle clusters) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
+        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass; with `lumpy` above 0, half as many again, smaller and faceted) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
         opt("tones", "boolean", "true", "With foliage clumps: the crown is ONE object NAME_crown with a small tone map texture: each clump pale on top and dark underneath, clumps high in the crown paler than low ones, about a third in a sunlit second green (`sun_color`). No extra triangles. false gives two flat-coloured objects, NAME_crown and NAME_crown_dark."),
         opt("lumpy", "number", "0.6", "With foliage clumps, 0 to 1: how much each clump reads as a cluster of leaves instead of a smooth ball. Vertices are pushed in and out at random and some poke out as tufts, the small clumps become twice as many smaller clusters for about the same triangles, and the crown is smooth shaded so the clusters read as soft lumps. 0 gives smooth round balls (a soft, toy-like crown)."),
         opt("sun_color", "color", "leaf colour, warmer and paler", "With `tones`: the second green that some clumps take."),
@@ -2556,7 +2561,7 @@ pub static OPS: &[OpDef] = &[
     op!("guide", "session", h2::op_guide, reads, "Recipes by subject (humanoid, creature, plant, building, nature, vehicle, environment, prop), which tool to use when (tools), what to do when primitives are not enough (organic), and playbooks by technique: which tools and methods fit, step by step with example operations. Read the recipe for your subject before starting.", [
         opt("topic", "string|string[]", "list topics", "A list reads several in one call, e.g. [\"vehicle\",\"game_asset\"]. A subject recipe: humanoid, creature, plant, building, nature, vehicle, environment or prop. Or tools, organic. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
     ], r#"{"op":"guide","topic":"humanoid"}"#),
-    op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string|string[]", "none", "Operation name, or \"selection\" for the face selection syntax. A list describes several in one call.")], r#"{"op":"ops","name":"extrude"}"#),
+    op!("ops", "session", op_ops, reads, "List operations, or describe some.", [opt("name", "string|string[]", "none", "Operation name, or \"selection\" for the face selection syntax. A list describes several in one call."), opt("full", "boolean", "false", "Add each tool's detailed advice.")], r#"{"op":"ops","name":"extrude"}"#),
 ];
 
 pub fn ops() -> &'static [OpDef] {
@@ -2598,9 +2603,43 @@ pub fn op_json(d: &OpDef) -> Value {
     })
 }
 
+/// The first `n` sentences of a description: the short form `kiln ops NAME` prints unless asked for --full.
+/// One short index line from a summary: its first sentence, cut at the first ": " or " (" when long.
+pub fn index_line(summary: &str) -> String {
+    let first = summary.split(". ").next().unwrap_or(summary).trim_end_matches('.');
+    if first.len() <= 90 {
+        return first.to_string();
+    }
+    let cut = [": ", " ("].iter().filter_map(|m| first[15..].find(m).map(|i| i + 15)).min();
+    match cut {
+        Some(i) => first[..i].to_string(),
+        None => first.to_string(),
+    }
+}
+
+pub fn sentences(t: &str, n: usize) -> String {
+    let b = t.as_bytes();
+    let mut count = 0;
+    let mut i = 0;
+    while i + 2 < b.len() {
+        if b[i] == b'.' && b[i + 1] == b' ' && (b[i + 2].is_ascii_uppercase() || b[i + 2] == b'`' || b[i + 2] == b'"' || b[i + 2] == b'{') {
+            // Not an abbreviation such as "e.g." or a decimal.
+            let prev = if i > 0 { b[i - 1] } else { b' ' };
+            if prev.is_ascii_alphanumeric() || prev == b')' || prev == b'"' || prev == b'`' {
+                count += 1;
+                if count == n {
+                    return t[..=i].to_string();
+                }
+            }
+        }
+        i += 1;
+    }
+    t.to_string()
+}
+
 /// Plain-text documentation, far shorter than the JSON: the catalogue as one line per
 /// operation, or full parameter lists for the named operations.
-pub fn describe_text(names: &[String]) -> Result<String, String> {
+pub fn describe_text(names: &[String], full: bool) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     if names.is_empty() {
@@ -2616,13 +2655,11 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             if d.params.iter().any(|p| !p.req) {
                 sig.push("...".into());
             }
-            let first = d.summary.split(". ").next().unwrap_or(d.summary).trim_end_matches('.');
-            let _ = writeln!(out, "  {}({}) - {}", d.name, sig.join(", "), first);
+            let _ = writeln!(out, "  {}({}) - {}", d.name, sig.join(", "), index_line(d.summary));
         }
         let create: Vec<String> = CREATE_PARAMS.iter().map(|p| format!("{}?", p.name)).collect();
         let _ = writeln!(out, "\nEvery CREATE operation also takes: {}", create.join(", "));
-        let _ = writeln!(out, "Full parameters and an example: kiln ops NAME [NAME...]   Face selections: kiln ops selection   Playbooks: kiln do '{{\"op\":\"guide\"}}'");
-        let _ = writeln!(out, "\n{START}");
+        let _ = writeln!(out, "Parameters and an example: kiln ops NAME [NAME...]   Face selections: kiln ops selection   Recipes: kiln guide TOPIC");
         return Ok(out);
     }
     for n in names {
@@ -2631,18 +2668,25 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             continue;
         }
         let d = OPS.iter().find(|d| d.name == n).ok_or_else(|| format!("unknown operation '{n}'{}", crate::session::closest(n, OPS.iter().map(|d| d.name)).map(|c| format!(". Did you mean '{c}'?")).unwrap_or_default()))?;
-        let _ = writeln!(out, "{} ({}): {}", d.name, d.group, d.summary);
+        // Short by default: what the tool is, and one line per parameter. --full adds the advice.
+        let doc = |t: &str, n: usize| if full { t.to_string() } else { sentences(t, n) };
+        let _ = writeln!(out, "{} ({}): {}", d.name, d.group, doc(d.summary, 3));
         for p in d.params.iter() {
             if p.req {
-                let _ = writeln!(out, "  {} ({}, required): {}", p.name, p.ty, p.doc);
+                let _ = writeln!(out, "  {} ({}, required): {}", p.name, p.ty, doc(p.doc, 1));
             } else {
-                let _ = writeln!(out, "  {} ({}, default {}): {}", p.name, p.ty, p.default, p.doc);
+                let _ = writeln!(out, "  {} ({}, default {}): {}", p.name, p.ty, p.default, doc(p.doc, 1));
             }
         }
-        if d.creates {
+        if d.creates && !full {
+            let _ = writeln!(out, "  plus name, color, replace, rotate [x,y,z] degrees, at, anchor (origin, center, bottom, top, left, right, front, back).");
+        } else if d.creates {
             let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, then Y, then Z, applied first; right-handed, so [0,0,90] turns +X to +Y, [90,0,0] tips +Y up to +Z and [0,90,0] lays +Z over to +X), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism stands from 0 to `height` along z, or is centred on its plane along x or y; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
         }
         let _ = writeln!(out, "  example: {}\n", d.example);
+    }
+    if !full {
+        let _ = writeln!(out, "(Short form. `kiln ops NAME --full` adds each tool's detailed advice.)");
     }
     Ok(out)
 }

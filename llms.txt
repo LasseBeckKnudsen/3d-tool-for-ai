@@ -4,33 +4,16 @@
 
 ## The loop
 
-- Decide what the subject is and read its recipe: `kiln guide humanoid` (or creature, plant, building, nature, vehicle, environment, prop). `kiln guide tools` says which tool fits which job.
-- Triangles are a cost in games. There is no budget: every batch reports the total, and extra triangles must show in the render.
-- Build in batches: `kiln do '[...ops]' --project m.kiln`. Each change returns a health summary; read `hints`, `warnings`, `changes` and `stale`.
-- Save turns: every call is a turn. End a batch of changes with its checks ({"op":"render"}, {"op":"contacts"}, {"op":"review"}) in the same call, look up several operations or guides at once (`kiln ops loft tube`, `kiln guide vehicle game_asset`, or a list as name/topic), and do not re-read the scene after a change: the result already has it.
-- Look: {"op":"render"}. Check fit between parts: {"op":"contacts"}. Critique: {"op":"review"}.
-- Export: {"op":"export","path":"model.glb"}. Re-export when a batch says the file is stale.
+- Read the proportions off the picture. `kiln guide tools` says which tool fits which job; `kiln guide plant` (or humanoid, creature, building, nature, vehicle, prop) is a short recipe.
+- Write the whole model as one JSON file, `{"op":"reset"}` first and `{"op":"render"}` last, and run it: `kiln run m.json --project m.kiln`. Look, edit the file, run again. Every call is a turn, so keep checks in the same batch.
+- Triangles are a cost and there is no budget: every batch reports the total, and extra triangles must show in the render.
+- Finish with `{"op":"review"}` and `{"op":"export","path":"model.glb","merge":true}`.
 
-## Commands
+## Conventions
 
-- `kiln run [FILE|-]`: Run operations from a JSON file or stdin: an array of operations, one operation, or {"ops": [...], "atomic": bool}.
-- `kiln do '<json>'`: Run operations given inline on the command line.
-- `kiln ops [NAME]`: List every operation as JSON, or describe one in full. `kiln ops selection` explains face queries.
-- `kiln mcp`: Serve the Model Context Protocol on stdio.
-- `kiln inspect FILE`: Statistics and issue report for a mesh file.
-- `kiln render FILE [-o OUT.png]`: Multi-view preview of a mesh file. Flags: --wireframe, --size N.
-- `kiln convert IN OUT`: Convert between mesh formats.
-- `kiln replay PROJECT`: Rebuild a project from its operation log and report the result.
-- `kiln reference`: Print this page as HTML.
-- `kiln guide [TOPIC...]`: Print one or more playbooks as plain text.
-- `kiln llms`: Print llms.txt: a compact plain-text index of kiln for agents (also in the repository root).
-- `kiln logstats LOG`: Totals over a call log written with --log: calls, failures, time, output size and how often each operation ran. For comparing A/B runs.
-- `--project P`: Load the scene from P first and save it afterwards, so separate invocations continue the same model. Works with run, do and mcp.
-- `--dir D`: Directory that relative import, export and render paths resolve against. Default: the current directory.
-- `--no-atomic`: Keep the operations that succeeded before a failure instead of rolling the batch back.
-- `--pretty`: Indent the JSON output.
-- `--full`: Print every result in full. Without it, long batches are shortened and a health summary that a later operation in the same batch repeats for the same object is cut to its size.
-- `--log FILE`: Append every call to FILE as one JSON line: time, duration, the operations sent, success, error and the result. Works with run, do and mcp. The KILN_LOG environment variable does the same without changing the command.
+Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Camera angles: azimuth 0 is that front view, and a positive azimuth moves the camera toward +X (azimuth 90 looks at the right side from +X, 180 is the back, -90 the left side); elevation raises the camera. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y (a quarter turn counter-clockwise seen from above); [90,0,0] takes +Y to +Z (the back edge lifts, the top tips toward the front); [0,90,0] takes +Z to +X (the top tips toward the right). Units are unitless (treat as metres). Angles are degrees. `export` writes GLB Y-up, as that format requires, with no action needed: keep modelling Z-up. Wherever an operation takes `objects`, a name ending in * matches every object starting that way and ["*"] is all objects. Every operation is a JSON object {"op": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.
+
+Commands: `kiln --help`.
 
 ## MCP tools
 
@@ -45,7 +28,7 @@
 
 ## Operations
 
-Each is {"op": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example. Create operations also take name?, at?, rotate?, anchor?, color?, replace?.
+Each is {"op": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example (`--full` adds detailed advice). Create operations also take name?, at?, rotate?, anchor?, color?, replace?.
 
 ### create
 
@@ -59,24 +42,24 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - torus(...): Ring lying in the XY plane, centred on the origin.
 - capsule(...): Cylinder with hemispherical ends along Z, centred on the origin.
 - prism(points, ...): Extrude a 2D outline into a solid.
-- lathe(profile, ...): Revolve a profile around an axis (Z unless `axis` says otherwise): vases, bottles, wheels, knobs, bowls, barrels.
-- tube(path, ...): Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.
+- lathe(profile, ...): Revolve a profile around an axis.
+- tube(path, ...): Tube that follows a path of 3D points, round or flattened.
 - mesh(vertices, faces): Build an object from raw vertices and faces.
 - hull(...): Convex hull of points and/or of other objects' vertices.
-- trace(image, ...): Turn a reference image into a starting shape: extrude its outline (prism), revolve it (lathe), or puff it into a rounded solid (inflate), whole or split into coloured parts.
-- scatter(object, on, ...): Spread copies of one object over the surface of another: leaves on a canopy, tiles on a roof, stones, rivets, grass.
-- blockout(image, ...): For a straight front view of a plain character or creature (not for buildings, vehicles, props, plants, pictures drawn at an angle or three-quarter view, or figures with horns, wings, big weapons or wide armour, which it reads as extra limbs: build those directly from a proportion sheet with `skin`).
-- tree(...): A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs.
+- trace(image, ...): Turn a reference image into a starting shape.
+- scatter(object, on, ...): Spread copies of one object over the surface of another.
+- blockout(image, ...): For a straight front view of a plain character or creature.
+- tree(...): A whole tree from a few numbers.
 - roof(...): A roof with thickness and overhang over a rectangular building, in the standard forms, with optional courses of tiles.
-- facade(...): A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step.
-- plant(...): A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil.
-- rock(...): A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground.
-- voxels(...): Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes).
-- loft(...): One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round.
-- sweep(path, ...): Carry a cross-section along a smooth 3D spline: horns, tails, tentacles, vines, handles, rails, picture frames, car trim, sword guards, roots, cables, pipes with a square or star profile.
-- patch(grid, ...): A smooth curved sheet through a grid of control points, rows by columns (a Catmull-Rom surface that passes through every point): leaves, petals, wings, ears, capes, sails, flags, fins, shells, car panels and hoods, roof sheets that sag.
-- profile_loft(side, ...): One closed smooth body from two drawings: its outline seen from the SIDE and its outline seen from ABOVE, each a smooth spline through a few points.
-- strands(on, ...): Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles.
+- facade(...): A wall with real openings, by splitting it into floors and bays.
+- plant(...): A leafy plant in one call.
+- rock(...): A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles.
+- voxels(...): Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface.
+- loft(...): One smooth surface through a stack of cross-sections.
+- sweep(path, ...): Carry a cross-section along a smooth 3D spline.
+- patch(grid, ...): A smooth curved sheet through a grid of control points, rows by columns.
+- profile_loft(side, ...): One closed smooth body from two drawings.
+- strands(on, ...): Tapering, flattened locks that grow out of a surface and bend under gravity.
 
 ### modify
 
@@ -84,8 +67,8 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 
 ### create
 
-- skin(...): One connected body from a skeleton of limbs: every limb is a path of points with a radius at each point, and all of them are fused into a single smooth skin with rounded joints.
-- carve(...): Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes.
+- skin(...): One connected body from a skeleton of limbs.
+- carve(...): Build a solid from two or three reference images of the same object.
 
 ### object
 
@@ -95,7 +78,7 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - delete(...): Delete objects.
 - rename(object, to): Rename an object.
 - color(color, ...): Set an object's colour for renders and export.
-- material(...): Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture.
+- material(...): Set how surfaces look beyond a flat colour.
 - join(objects, ...): Combine objects into one object without fusing their surfaces.
 - separate(object): Split an object into one object per disconnected shell.
 - shade(...): Choose smooth or flat shading.
@@ -121,8 +104,8 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - smooth(object, ...): Relax vertices toward their neighbours.
 - decimate(object, ...): Reduce the triangle count while keeping the shape, with one chosen method.
 - displace(object, strength, ...): Push vertices along their normals by 3D noise: rocks, terrain, organic roughness.
-- fuse(...): Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks: an arm flows into the shoulder, a branch into the trunk, a fender into the body.
-- sculpt(object, radius, ...): Soft brush for detail on any surface: a bulge, dent, fold, groove, ridge, cheek, knuckle, bark furrow or dented panel.
+- fuse(...): Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks.
+- sculpt(object, radius, ...): Soft brush for detail on any surface.
 - twist(object, angle, ...): Twist the mesh around an axis, progressively along its length.
 - taper(object, factor, ...): Scale the cross-section progressively along an axis.
 - bend(object, angle, ...): Bend the mesh into an arc along an axis.
@@ -133,9 +116,9 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - name_faces(object, faces, name): Give a set of faces a name.
 - unwrap(object, ...): Create UV texture coordinates and report their quality.
 - remesh(object, ...): Rebuild a closed object as one even all-quad skin (voxel remesh).
-- rebuild(...): The second half of the voxel-first workflow: take a closed blockout (cubes from `voxels` with smooth 0, a pile of boxes and spheres, a `carve` result) and rebuild it as clean game geometry that follows the blockout's volume and lines.
+- rebuild(...): The second half of the voxel-first workflow.
 - quads(object, ...): Pair neighbouring triangles into quads where the pair is flat and well shaped.
-- optimize(object, ...): Try several ways of reducing triangles and measure each against the original (deviation, volume change, watertightness, issues).
+- optimize(object, ...): Try several ways of reducing triangles and measure each against the original.
 
 ### verify
 
@@ -143,18 +126,18 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - inspect(...): Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix.
 - faces(object, ...): List faces matching a selection with their id, centre, normal, area and side count.
 - measure(object, ...): Size and position of an object and, with `to`, the gap, overlap and offset between two objects.
-- contacts(...): How separate objects meet: for every pair that is close, whether the surfaces cross, touch, almost touch (with the gap) or one hides inside the other.
+- contacts(...): How separate objects meet.
 - render(...): Render a labelled multi-view preview PNG.
-- review(): Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks.
+- review(): Critique the whole scene before export.
 - spec(object, ...): Record what the finished object must satisfy.
 - check(...): Evaluate every recorded spec in full and report pass or fail per check.
-- compare(object, ...): Measure how far an object's surface is from another object's, or from its own earlier state at a checkpoint: deviation, volume, area and size change.
-- section(...): Cut objects with a plane and measure the cross-section: area of solid material, perimeter, number of outlines, width and height.
+- compare(object, ...): Measure how far an object's surface is from another object's, or from its own earlier state at a checkpoint.
+- section(...): Cut objects with a plane and measure the cross-section.
 - variants(ops, vary, ...): Try several values of a parameter and see the results side by side in one picture, with statistics for each.
 - uv_layout(object, ...): Draw an object's UV islands in texture space and report UV quality.
-- zoom(image, ...): Enlarge a reference picture, or one part of it, with a ruler grid in model units drawn over it, so positions and sizes can be read off instead of guessed: the corners of a rifle's stock, where a window sits, how wide a tier is.
-- segment(image, ...): Split a reference image into its areas of similar colour (hair, shirt, belt, wheels) and report each area's colour, position and size in model units, with a numbered map image.
-- reference_info(image, ...): Measure a reference image: the subject's width-to-height ratio, its width and position at each height, symmetry, enclosed openings and main colours.
+- zoom(image, ...): Enlarge a reference picture, or one part of it, with a ruler grid in model units drawn over it, so positions and sizes can be read off instead of guessed.
+- segment(image, ...): Split a reference image into its areas of similar colour.
+- reference_info(image, ...): Measure a reference image.
 - reference(image, ...): Compare the model's outline with a reference image from one view.
 
 ### io
@@ -171,13 +154,9 @@ Each is {"op": name, ...}; only required parameters are shown, `...` marks optio
 - recipe_save(name, ops, ...): Save a parametric sequence of operations as a reusable recipe file.
 - recipe(name, ...): Run a saved recipe with arguments.
 - recipes(...): List saved recipes with their parameters, or show one in full.
-- draw_texture(path, shapes, ...): Paint flat shapes into a PNG to use as a texture: a leaf with a transparent background, a decal, a sign, stripes.
+- draw_texture(path, shapes, ...): Paint flat shapes into a PNG to use as a texture.
 - repeat(count, ops, ...): Run a list of operations several times with a counter, for rows, rings and stacks of parts.
-- guide(...): Recipes by subject (humanoid, creature, plant, building, nature, vehicle, environment, prop), which tool to use when (tools), what to do when primitives are not enough (organic), and playbooks by technique: which tools and methods fit, step by step with example operations.
-- ops(...): List operations, or describe one in full.
+- guide(...): Recipes by subject.
+- ops(...): List operations, or describe some.
 
-## More
-
-- docs/reference.html: every tool, operation, check and the architecture.
-- skills/kiln/SKILL.md: a drop-in skill for agents.
-- `kiln guide TOPIC...`: playbooks as plain text.
+More: docs/reference.html (every tool, check and the architecture), skills/kiln/SKILL.md.
