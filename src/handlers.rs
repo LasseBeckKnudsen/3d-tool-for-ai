@@ -405,7 +405,7 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
     };
     let flat = a.num_or("flat", 1.0)?;
     if !(0.02..=1.0).contains(&flat) {
-        return Err(err("E_PARAM", "tube: 'flat' is thickness divided by width, from 0.02 to 1 (1 is round)"));
+        return Err(err("E_PARAM", "tube: 'flat' is thickness divided by width, from 0.02 to 1 (1 is round)").hint("for a tube wider than it is thick give a `flat` below 1 and set which way the width lies with `wide`: [x, y, z]"));
     }
     let wide = a.vec3("wide")?;
     // A bend tighter than the tube is thick folds the inside of the bend through itself.
@@ -482,14 +482,30 @@ pub(crate) fn group_names(s: &Session, a: &Args) -> Result<Vec<String>, KilnErro
     expand_names(s, a.op, given)
 }
 
-/// Resolve names with a trailing * against the scene; plain names must exist.
+/// Resolve names with * wildcards (anywhere in the name) against the scene; plain names must exist.
 pub(crate) fn expand_names(s: &Session, op: &str, given: Vec<String>) -> Result<Vec<String>, KilnError> {
+    // `*` matches any run of characters: "leaf*", "*_trim", "fl*_c".
+    fn glob(pat: &str, name: &str) -> bool {
+        let parts: Vec<&str> = pat.split('*').collect();
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        if !name.starts_with(first) || name.len() < first.len() + last.len() || !name[first.len()..].ends_with(last) {
+            return false;
+        }
+        let mut rest = &name[first.len()..name.len() - last.len()];
+        for mid in &parts[1..parts.len() - 1] {
+            match rest.find(mid) {
+                Some(i) => rest = &rest[i + mid.len()..],
+                None => return false,
+            }
+        }
+        true
+    }
     let mut names: Vec<String> = Vec::new();
     for g in given {
-        if let Some(prefix) = g.strip_suffix('*') {
-            let hits: Vec<String> = s.scene.names().into_iter().filter(|n| n.starts_with(prefix)).collect();
+        if g.contains('*') {
+            let hits: Vec<String> = s.scene.names().into_iter().filter(|n| glob(&g, n)).collect();
             if hits.is_empty() {
-                return Err(err("E_NOT_FOUND", format!("{op}: no object name starts with '{prefix}'")).hint(format!("objects: {}", s.scene.names().join(", "))));
+                return Err(err("E_NOT_FOUND", format!("{op}: no object name matches '{g}'")).hint(format!("objects: {}", s.scene.names().join(", "))));
             }
             names.extend(hits);
         } else {
@@ -2069,7 +2085,7 @@ pub static OPS: &[OpDef] = &[
     // ---- object
     op!("transform", "object", op_transform, mutates, "Move, rotate and scale an object, or several as one rigid group. Applied to the vertices immediately: there is no separate object transform to forget to apply. Order: scale, rotate, then translate.", [
         opt("object", "string", "none", "One object."),
-        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A name ending in * takes every object that starts that way: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff, and [\"*\"] is every object that exists when this operation runs, so put it last (to centre or scale a whole model)."),
+        opt("objects", "string[]", "none", "Several objects moved together around one shared pivot. A * in a name matches any run of characters, anywhere in the name: [\"arm_l*\"] moves arm_l, arm_l_hand, arm_l_cuff, and [\"*\"] is every object that exists when this operation runs, so put it last (to centre or scale a whole model)."),
         opt("translate", "vec3", "[0,0,0]", "Relative move."),
         opt("move_to", "vec3", "none", "Absolute position: moves the pivot to this point."),
         opt("rotate", "vec3", "[0,0,0]", "Degrees about X, then Y, then Z, around the pivot. Right-handed: a positive angle turns counter-clockwise when you look down the axis toward the origin, so [0,0,90] takes +X to +Y, [90,0,0] takes +Y to +Z (tips an upright part's top toward -Y) and [0,90,0] takes +Z to +X."),
@@ -2210,7 +2226,7 @@ pub static OPS: &[OpDef] = &[
         opt("seed", "integer", "0", "Different seeds give different patterns; the same seed always gives the same result."),
     ], r#"{"op":"displace","object":"rock","strength":0.15,"scale":0.6,"seed":7}"#),
     op!("fuse", "edit", h3::op_fuse, mutates, "Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks: an arm flows into the shoulder, a branch into the trunk, a fender into the body. Use it instead of leaving parts poking through each other, for subjects that are one continuous thing in real life. It is not always right (it softens crisp edges and thin parts), so it previews first: by default it changes nothing and returns a before-and-after picture; run it again with \"apply\": true to keep the result. Each part's colour is kept on its area of the skin.", [
-        opt("objects", "string[]", "none", "Closed, overlapping parts to fuse. A name ending in * takes every object that starts that way."),
+        opt("objects", "string[]", "none", "Closed, overlapping parts to fuse. A * in a name matches any run of characters (fender_*, *_l)."),
         opt("object", "string", "none", "A single object: rebuilds it as one skin (fuses its own overlapping shells)."),
         opt("name", "string", "first object", "Name of the fused object."),
         opt("blend", "number", "3 voxels", "How far the joints are rounded, in model units. 0 gives a crisp union; larger gives soft, clay-like transitions."),
@@ -2240,7 +2256,7 @@ pub static OPS: &[OpDef] = &[
         OBJ,
         req("mode", "string", "union, difference or intersection."),
         opt("tool", "string", "none", "The other object."),
-        opt("tools", "string[]", "none", "Several other objects, applied in order. NAME* patterns work."),
+        opt("tools", "string[]", "none", "Several other objects, applied in order. Patterns with * anywhere in the name work (vent_*, *_trim)."),
         opt("keep_tools", "boolean", "false", "Leave the tool objects in the scene."),
         opt("ngons", "boolean", "true", "Merge the coplanar triangles of the result back into polygons."),
     ], r#"{"op":"boolean","object":"body","tool":"hole","mode":"difference"}"#),

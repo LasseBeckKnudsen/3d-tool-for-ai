@@ -2066,7 +2066,24 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let mut moss_mesh = Mesh::new();
     if moss > 0.0 {
         // The upward faces themselves become the moss object: no second layer, no extra triangles, no flicker.
-        let green: Vec<bool> = (0..m.num_faces()).map(|f| m.face_normal(f).z > 1.0 - moss * 0.75).collect();
+        let area = |f: usize| -> f64 {
+            let vs: Vec<V3> = m.face(f).iter().map(|&v| m.positions[v as usize]).collect();
+            (1..vs.len() - 1).map(|k| (vs[k] - vs[0]).cross(vs[k + 1] - vs[0]).length() * 0.5).sum()
+        };
+        // Moss sits on the small upward ledges and chips first, never as one green cap: smallest faces first,
+        // up to a share of the whole surface.
+        let total: f64 = (0..m.num_faces()).map(area).sum();
+        let mut cand: Vec<(f64, usize)> = (0..m.num_faces()).filter(|&f| m.face_normal(f).z > 1.0 - moss * 0.75).map(|f| (area(f), f)).collect();
+        cand.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut green = vec![false; m.num_faces()];
+        let mut used = 0.0;
+        for (ar, f) in cand {
+            if used + ar > total * moss * 0.3 && used > 0.0 {
+                break;
+            }
+            green[f] = true;
+            used += ar;
+        }
         if green.iter().any(|g| *g) && !green.iter().all(|g| *g) {
             moss_mesh = m.clone();
             moss_mesh.retain_faces(|f| green[f]);
