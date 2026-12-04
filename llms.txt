@@ -32,7 +32,7 @@ Each is {"op": name, ...}. `kiln ops` gives one line on each; `kiln ops NAME NAM
 
 create: box rounded_box plane sphere icosphere cylinder cone torus capsule prism lathe tube mesh hull trace scatter foliage blockout tree roof facade plant rock voxels loft sweep patch profile_loft strands
 modify: reshape
-create: skin carve
+create: skin humanoid carve
 object: transform align duplicate delete rename color material join separate shade
 edit: extrude inset bevel subdivide triangulate merge_coplanar weld cleanup recalc_normals flip delete_faces fill_holes mirror array radial_array solidify smooth decimate displace fuse sculpt twist taper bend boolean trim repair project_texture name_faces unwrap remesh rebuild quads optimize
 verify: scene inspect faces measure contacts render review spec check compare section variants uv_layout zoom segment reference_info reference
