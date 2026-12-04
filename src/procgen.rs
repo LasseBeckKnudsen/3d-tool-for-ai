@@ -574,6 +574,10 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         let (zl, zh) = crowns.iter().fold((f64::MAX, f64::MIN), |m, c| (m.0.min(c.0.z - c.1.z), m.1.max(c.0.z + c.1.z)));
         let tone_z = zl + (zh - zl) * 0.42;
         let tones = a.bool_or("tones", true)?;
+        // Lumpy: every clump is a cluster of leaves, not a smooth ball. Each vertex is pushed in or out at
+        // random and some poke out as tufts, and the small clumps become more, smaller faceted clusters
+        // that cost about the same triangles in total.
+        let lumpy = a.num_or("lumpy", 0.6)?.clamp(0.0, 1.0);
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         // A dark inner mass behind them all: whatever the crown volumes leave open shows dark leaves, not sky,
         // and a crown drawn only from the front still gets depth.
@@ -599,11 +603,26 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         for (ci, (c, sz)) in crowns.iter().enumerate() {
             // One mass per crown volume: the ellipsoid itself, a little lumpy, so the crown has no holes.
             // Smaller clumps then ride on its upper and outer surface and scallop the outline.
-            let n = ((total as f64 * vols[ci] / vt).round() as usize).max(2);
+            // Lumpy small clumps are 20-triangle clusters instead of 42-triangle balls: twice as many, smaller.
+            let mult = if lumpy > 0.0 { 2.0 } else { 1.0 };
+            let n = ((total as f64 * mult * vols[ci] / vt).round() as usize).max(2);
             let small = (sz.min_element() + (sz.x + sz.y + sz.z - sz.min_element() - sz.max_element())) * 0.5;
             let mut put = |centre: V3, rad: V3, sub: u32, rng: &mut Rng| {
                 // Small clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
-                let mut b = if sub == 0 { prim::uv_sphere(1.0, 7, 4) } else { prim::icosphere(1.0, sub) };
+                let mut b = if sub == 0 {
+                    if lumpy > 0.0 { prim::icosphere(1.0, 0) } else { prim::uv_sphere(1.0, 7, 4) }
+                } else {
+                    prim::icosphere(1.0, sub)
+                };
+                if lumpy > 0.0 {
+                    for p in &mut b.positions {
+                        let mut k = 1.0 + rng.range(-0.22, 0.22) * lumpy;
+                        if rng.range(0.0, 1.0) < 0.28 {
+                            k += 0.3 * lumpy;
+                        }
+                        *p = *p * k;
+                    }
+                }
                 let turn = rng.range(0.0, 6.283);
                 let (cs, sn) = (turn.cos(), turn.sin());
                 if tones {
@@ -627,7 +646,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let ring = (1.0 - zc * zc).max(0.0).sqrt();
                 let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3) + ci as f64;
                 let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
-                let r = small * rng.range(0.42, 0.62);
+                let r = small * rng.range(0.42, 0.62) * if lumpy > 0.0 { 0.75 } else { 1.0 };
                 // Sticking out of the mass by about a third of its own size.
                 let centre = *c + V3::new(dir.x * sz.x, dir.y * sz.y, dir.z * sz.z) * 0.86 - dir * r * 0.3;
                 put(centre, V3::new(r, r, r * rng.range(0.72, 0.9)), 0, &mut rng);

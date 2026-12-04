@@ -1479,7 +1479,7 @@ fn op_render(s: &mut Session, a: &Args) -> R {
         (None, Some((_, n))) => vec![view_along(n), View::Iso],
         (None, None) => opts.views,
     };
-    opts.size = a.int_or("size", 512)?.clamp(64, 2048);
+    opts.size = a.int_or("size", 300)?.clamp(64, 2048);
     if let Some(focus) = a.strings("focus")? {
         let focus = expand_names(s, a.op, focus)?;
         let mut b: Option<(V3, V3)> = None;
@@ -1934,8 +1934,9 @@ pub static OPS: &[OpDef] = &[
         opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
         opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
-        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
+        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass; with `lumpy` above 0 twice as many 20-triangle clusters) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
         opt("tones", "boolean", "true", "With foliage clumps: the crown is ONE object NAME_crown with a small tone map texture: each clump pale on top and dark underneath, clumps high in the crown paler than low ones, about a third in a sunlit second green (`sun_color`). No extra triangles. false gives two flat-coloured objects, NAME_crown and NAME_crown_dark."),
+        opt("lumpy", "number", "0.6", "With foliage clumps, 0 to 1: how much each clump reads as a cluster of leaves instead of a smooth ball. Vertices are pushed in and out at random and some poke out as tufts, and the small clumps become twice as many smaller faceted clusters for about the same triangles. 0 gives smooth round balls (a soft, toy-like crown)."),
         opt("sun_color", "color", "leaf colour, warmer and paler", "With `tones`: the second green that some clumps take."),
         opt("core", "boolean", "true", "With foliage clumps and 3 or more crown volumes: one dark mass inside the whole crown (80 triangles), so gaps between the volumes show dark leaves and the crown has depth."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
@@ -2410,7 +2411,7 @@ pub static OPS: &[OpDef] = &[
         opt("object", "string", "none", "Draw a single object."),
         opt("focus", "string[]", "none", "Zoom in: fit the camera to these objects while still drawing everything else, e.g. [\"head\"] for a close-up of the face."),
         opt("views", "view[]|string", "[\"front\",\"right\",\"top\",\"iso\"]", "Views in the sheet: front, back, left, right, top, bottom, iso, or {\"azimuth\":deg,\"elevation\":deg}. Shortcuts: \"turntable\" (8 views around) and \"all\" (6 sides). A positive azimuth moves the camera toward +X: a three-quarter picture in which the front is seen together with the side at picture RIGHT is azimuth +30 to +45, front with the side at picture left is -30 to -45."),
-        opt("size", "integer", "512", "Pixels per view, 64 to 2048."),
+        opt("size", "integer", "300", "Pixels per view, 64 to 2048. The default is enough to judge shape; go larger only to read small detail, as a bigger picture costs more to look at."),
         opt("wireframe", "boolean", "false", "Draw face edges to show topology."),
         opt("issues", "boolean", "true", "Draw the issue overlay."),
         opt("axes", "boolean", "true", "Draw the world axes at the origin. Off by default in silhouette mode."),

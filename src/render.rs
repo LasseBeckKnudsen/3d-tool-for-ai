@@ -142,7 +142,7 @@ impl Default for RenderOpts {
     fn default() -> Self {
         RenderOpts {
             views: vec![View::Front, View::Right, View::Top, View::Iso],
-            size: 512,
+            size: 300,
             wireframe: false,
             issues: true,
             axes: true,

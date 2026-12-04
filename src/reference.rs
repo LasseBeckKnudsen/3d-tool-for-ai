@@ -574,14 +574,18 @@ pub fn llms_txt() -> String {
         let first = desc.split(". ").next().unwrap_or(desc).trim_end_matches('.');
         t.push_str(&format!("- `{}`: {first}.\n", tool["name"].as_str().unwrap_or("")));
     }
-    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives every parameter and an example. Create operations also take name?, at?, rotate?, anchor?, color?, replace?.\n");
+    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example. Create operations also take name?, at?, rotate?, anchor?, color?, replace?.\n");
     let mut group = "";
     for d in handlers::ops() {
         if d.group != group {
             group = d.group;
             t.push_str(&format!("\n### {group}\n\n"));
         }
-        let sig: Vec<String> = d.params.iter().map(|p| if p.req { p.name.to_string() } else { format!("{}?", p.name) }).collect();
+        // Required parameters only: `kiln ops NAME` lists the optional ones, so the index stays short to read.
+        let mut sig: Vec<String> = d.params.iter().filter(|p| p.req).map(|p| p.name.to_string()).collect();
+        if d.params.iter().any(|p| !p.req) {
+            sig.push("...".into());
+        }
         let first = d.summary.split(". ").next().unwrap_or(d.summary).trim_end_matches('.');
         t.push_str(&format!("- {}({}): {first}.\n", d.name, sig.join(", ")));
     }
