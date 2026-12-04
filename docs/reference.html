@@ -302,7 +302,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>profile</code></td><td>[[radius,z],...]</td><td><span class="req">required</span></td><td>Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down and end on the axis, e.g. a pot: [[0,0],[0.3,0],[0.45,0.6],[0.5,0.7],[0.4,0.7],[0.27,0.08],[0,0.08]]. Never let the profile cross itself.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>20</code></td><td>Divisions around the axis.</td></tr>
 <tr><td><code>axis</code></td><td>x | y | z</td><td><code>z</code></td><td>The axis the profile turns about. With x or y the shape lies down and the profile's second number runs along that axis: a rifle barrel along x is &quot;axis&quot;:&quot;x&quot; with the profile as [radius, x]; a wheel on its axle is &quot;axis&quot;:&quot;y&quot;.</td></tr>
-<tr><td><code>angle</code></td><td>number</td><td><code>360</code></td><td>Sweep in degrees. Less than 360 makes a wedge with closed cut faces.</td></tr>
+<tr><td><code>angle</code></td><td>number</td><td><code>360</code></td><td>Sweep in degrees. Less than 360 makes a wedge with closed cut faces: the sweep starts at +X and turns counter-clockwise seen from above (toward +Y), so 270 leaves the gap in the +X / -Y quarter.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid.</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis.</td></tr>
 </tbody></table></div>
@@ -896,7 +896,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>mode</code></td><td>string</td><td><span class="req">required</span></td><td>union, difference or intersection.</td></tr>
 <tr><td><code>tool</code></td><td>string</td><td><code>none</code></td><td>The other object.</td></tr>
-<tr><td><code>tools</code></td><td>string[]</td><td><code>none</code></td><td>Several other objects, applied in order.</td></tr>
+<tr><td><code>tools</code></td><td>string[]</td><td><code>none</code></td><td>Several other objects, applied in order. NAME* patterns work.</td></tr>
 <tr><td><code>keep_tools</code></td><td>boolean</td><td><code>false</code></td><td>Leave the tool objects in the scene.</td></tr>
 <tr><td><code>ngons</code></td><td>boolean</td><td><code>true</code></td><td>Merge the coplanar triangles of the result back into polygons.</td></tr>
 </tbody></table></div>
@@ -1243,7 +1243,7 @@ Keys inside one query object combine with AND, e.g. {&quot;side&quot;: &quot;+z&
 <tr><td><code>inconsistent_winding</code></td><td><span class="sev error">error</span></td><td>Neighbouring faces point opposite ways.</td><td>recalc_normals</td></tr>
 <tr><td><code>inverted_normals</code></td><td><span class="sev error">error</span></td><td>A whole shell is inside out.</td><td>recalc_normals</td></tr>
 <tr><td><code>duplicate_faces</code></td><td><span class="sev error">error</span></td><td>Two faces use the same vertices: a doubled surface.</td><td>cleanup</td></tr>
-<tr><td><code>self_intersections</code></td><td><span class="sev error">error</span></td><td>Faces of one shell pass through each other.</td><td>undo, or remesh</td></tr>
+<tr><td><code>self_intersections</code></td><td><span class="sev error">error</span></td><td>Faces of one shell pass through each other.</td><td>undo; after a boolean retry with ngons false and no coplanar cutter faces; or remesh</td></tr>
 <tr><td><code>overlapping_shells</code></td><td><span class="sev info">info</span></td><td>Separate shells of one object overlap. Normal for a visual asset, wrong for a printable solid.</td><td>leave it, or separate then boolean union</td></tr>
 <tr><td><code>open_boundary</code></td><td><span class="sev warning">warning</span></td><td>Edges with only one face: the mesh has holes and no defined volume.</td><td>fill_holes, weld or solidify</td></tr>
 <tr><td><code>duplicate_vertices</code></td><td><span class="sev warning">warning</span></td><td>Vertices on top of each other, so the surface is not connected there.</td><td>weld</td></tr>

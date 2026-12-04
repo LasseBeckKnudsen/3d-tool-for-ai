@@ -13,7 +13,7 @@ pub const ISSUES: &[(&str, &str, &str, &str)] = &[
     ("inconsistent_winding", "error", "Neighbouring faces point opposite ways.", "recalc_normals"),
     ("inverted_normals", "error", "A whole shell is inside out.", "recalc_normals"),
     ("duplicate_faces", "error", "Two faces use the same vertices: a doubled surface.", "cleanup"),
-    ("self_intersections", "error", "Faces of one shell pass through each other.", "undo, or remesh"),
+    ("self_intersections", "error", "Faces of one shell pass through each other.", "undo; after a boolean retry with ngons false and no coplanar cutter faces; or remesh"),
     ("overlapping_shells", "info", "Separate shells of one object overlap. Normal for a visual asset, wrong for a printable solid.", "leave it, or separate then boolean union"),
     ("open_boundary", "warning", "Edges with only one face: the mesh has holes and no defined volume.", "fill_holes, weld or solidify"),
     ("duplicate_vertices", "warning", "Vertices on top of each other, so the surface is not connected there.", "weld"),

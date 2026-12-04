@@ -1040,7 +1040,10 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
         "intersection" | "intersect" => BoolOp::Intersection,
         o => return Err(err("E_PARAM", format!("boolean: mode must be union, difference or intersection, got \"{o}\""))),
     };
-    let mut tools = a.strings("tools")?.unwrap_or_default();
+    let mut tools = match a.strings("tools")? {
+        Some(l) => expand_names(s, a.op, l)?,
+        None => vec![],
+    };
     if let Some(t) = a.str("tool")? {
         tools.push(t.to_string());
     }
@@ -1379,6 +1382,7 @@ fn op_render(s: &mut Session, a: &Args) -> R {
     };
     opts.size = a.int_or("size", 512)?.clamp(64, 2048);
     if let Some(focus) = a.strings("focus")? {
+        let focus = expand_names(s, a.op, focus)?;
         let mut b: Option<(V3, V3)> = None;
         for n in &focus {
             if let Some((l, h)) = s.mesh(n)?.bbox() {
@@ -1737,7 +1741,7 @@ pub static OPS: &[OpDef] = &[
         req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down and end on the axis, e.g. a pot: [[0,0],[0.3,0],[0.45,0.6],[0.5,0.7],[0.4,0.7],[0.27,0.08],[0,0.08]]. Never let the profile cross itself."),
         opt("segments", "integer", "20", "Divisions around the axis."),
         opt("axis", "x | y | z", "z", "The axis the profile turns about. With x or y the shape lies down and the profile's second number runs along that axis: a rifle barrel along x is \"axis\":\"x\" with the profile as [radius, x]; a wheel on its axle is \"axis\":\"y\"."),
-        opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces."),
+        opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces: the sweep starts at +X and turns counter-clockwise seen from above (toward +Y), so 270 leaves the gap in the +X / -Y quarter."),
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
         opt("closed", "boolean", "false", "Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis."),
     ], r#"{"op":"lathe","name":"vase","profile":[[0,0],[0.5,0],[0.7,0.8],[0.3,1.6],[0.4,1.8]],"segments":48}"#),
@@ -2171,7 +2175,7 @@ pub static OPS: &[OpDef] = &[
         OBJ,
         req("mode", "string", "union, difference or intersection."),
         opt("tool", "string", "none", "The other object."),
-        opt("tools", "string[]", "none", "Several other objects, applied in order."),
+        opt("tools", "string[]", "none", "Several other objects, applied in order. NAME* patterns work."),
         opt("keep_tools", "boolean", "false", "Leave the tool objects in the scene."),
         opt("ngons", "boolean", "true", "Merge the coplanar triangles of the result back into polygons."),
     ], r#"{"op":"boolean","object":"body","tool":"hole","mode":"difference"}"#),

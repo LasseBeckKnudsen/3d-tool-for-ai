@@ -165,7 +165,7 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
     };
     let (ops, atomic) = match &v {
         Value::Array(a) => (a.clone(), c.atomic),
-        Value::Object(o) if o.contains_key("ops") => (
+        Value::Object(o) if o.contains_key("ops") && !o.contains_key("op") => (
             o["ops"].as_array().cloned().unwrap_or_default(),
             o.get("atomic").and_then(|a| a.as_bool()).unwrap_or(c.atomic),
         ),

@@ -1341,7 +1341,14 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         let mut d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
         // Each leaf also turns its face a little outward from the plant, so side and back leaves are not edge-on from there.
         let face_toward = face_toward.map(|ft| (ft + o * face_outward).normalize_or_zero()).filter(|v| v.length() > 1e-6);
-        if let Some(ft) = face_toward {
+        if let (Some(ft), true) = (face_toward, placed.is_some()) {
+            // Placed from a picture: the blade lies as it is drawn, pointing away from the middle of the plant
+            // in the plane that faces the viewer, so its whole face shows and it never hangs end-on.
+            let pivot = V3::Z * (soil_z + (h - soil_z) * 0.12);
+            let away = c - pivot;
+            let flat = away - ft * away.dot(ft) * 0.75;
+            d = if flat.length() > 1e-6 { flat.normalize() } else { V3::Z };
+        } else if let Some(ft) = face_toward {
             // A blade that would point at the viewer is seen end-on: swing it sideways and let it hang instead.
             let fh = V3::new(ft.x, ft.y, 0.0).normalize_or_zero();
             let along = d.dot(fh);
@@ -1354,11 +1361,21 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         // The stem: up out of the soil, then over to the blade, as one even arch.
         let hor = V3::new(tip.x - b0.x, tip.y - b0.y, 0.0);
         let knee = b0 + V3::Z * (tip.z - b0.z).max(len * 0.1) * 1.05 + hor * 0.25;
-        let arch: Vec<V3> = (0..=4).map(|k| {
-            let t = k as f64 / 4.0;
-            b0 * (1.0 - t) * (1.0 - t) + knee * 2.0 * t * (1.0 - t) + tip * t * t
-        }).collect();
-        let radii: Vec<f64> = (0..=4).map(|k| stem_r * (1.2 - 0.1 * k as f64)).collect();
+        let reach = (tip - b0).length();
+        let arch: Vec<V3> = if placed.is_some() {
+            // Up out of the soil and into the blade along the blade's own direction: one curve, no elbow.
+            let (k1, k2) = (b0 + V3::Z * reach * 0.45, tip - d * reach * 0.38);
+            (0..=5).map(|k| {
+                let (t, u) = (k as f64 / 5.0, 1.0 - k as f64 / 5.0);
+                b0 * u * u * u + k1 * 3.0 * u * u * t + k2 * 3.0 * u * t * t + tip * t * t * t
+            }).collect()
+        } else {
+            (0..=4).map(|k| {
+                let t = k as f64 / 4.0;
+                b0 * (1.0 - t) * (1.0 - t) + knee * 2.0 * t * (1.0 - t) + tip * t * t
+            }).collect()
+        };
+        let radii: Vec<f64> = (0..arch.len()).map(|k| stem_r * (1.2 - 0.1 * k as f64)).collect();
         stems.append(&prim::tube(&arch, &radii, stem_sides, false, true));
         let mut side = d.cross(V3::Z).normalize_or_zero();
         let mut up = side.cross(d);
@@ -1714,14 +1731,22 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
                 v.push(V3::new(p.0, depth * rng.range(-0.22, 0.22), p.1));
                 for side in [-1.0, 1.0] {
                     let k = rng.range(0.45, 0.75);
-                    v.push(V3::new(cx + (p.0 - cx) * k, side * depth * rng.range(0.38, 0.5), cz + (p.1 - cz) * k));
+                    v.push(V3::new(cx + (p.0 - cx) * k, side * depth * rng.range(0.27, 0.46), cz + (p.1 - cz) * k));
+                }
+            }
+            // Two or three high points on the front and on the back: the faces fan out from them as several
+            // medium planes, where a flat cap would read as one sawn-off face.
+            let (hw, hh) = ((hi.0 - lo.0) * 0.5, (hi.1 - lo.1) * 0.5);
+            for side in [-1.0, 1.0] {
+                for _ in 0..(2 + (rng.range(0.0, 1.0) > 0.5) as usize) {
+                    v.push(V3::new(cx + hw * rng.range(-0.38, 0.38), side * depth * rng.range(0.44, 0.5), cz + hh * rng.range(-0.38, 0.38)));
                 }
             }
             v
         }
         None => (0..points).map(|_| rng.unit() * rng.range(1.0 - rough, 1.0) * size * 0.5).collect(),
     };
-    let cuts = if outline.is_some() && !a.has("cuts") { 9 } else { cuts };
+    let cuts = if outline.is_some() && !a.has("cuts") { 14 } else { cuts };
     // With an outline the stone's size is the outline's, whatever `size` says: cracks and moss scale with it.
     let size = match pts.iter().fold(None, |b: Option<(V3, V3)>, p| Some(b.map_or((*p, *p), |(l, h)| (l.min(*p), h.max(*p))))) {
         Some((l, h)) if outline.is_some() => (h - l).max(V3::splat(1e-6)),
@@ -1730,19 +1755,36 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let sink = if outline.is_some() && !a.has("sink") { 0.0 } else { sink };
     let mut m = crate::boolean::convex_hull(&pts).map_err(|e| err("E_GEOMETRY", e))?;
     // Chisel: each cut removes a corner and leaves one large flat face.
-    for _ in 0..cuts {
+    for ci in 0..cuts {
         let mut n = rng.unit();
         n.z = n.z.abs() * 0.8 + 0.05;
-        if outline.is_some() {
+        // With an outline, cuts past the ninth chip single corners off the front and back: small ledges and
+        // facets that make a knobbly boulder, where more big planes would only replace the earlier ones.
+        let chip = outline.is_some() && ci >= 9 && !m.positions.is_empty();
+        if chip {
+            let c = m.positions.iter().fold(V3::ZERO, |a, p| a + *p) / m.positions.len() as f64;
+            let v = m.positions[(rng.range(0.0, 1.0) * m.positions.len() as f64) as usize % m.positions.len()];
+            n = (v - c).normalize_or_zero();
+            n.y = if n.y < 0.0 { -1.0 } else { 1.0 } * n.y.abs().max(0.55);
+        } else if outline.is_some() {
             // Keep the drawn silhouette: chisel only the faces that look toward the front and the back.
-            n = V3::new(n.x * 0.9, if n.y < 0.0 { -1.0 } else { 1.0 }, n.z * 0.9);
+            n = V3::new(n.x * 1.5, if n.y < 0.0 { -1.0 } else { 1.0 }, n.z * 1.5);
         }
         let n = n.normalize();
         let reach = m.positions.iter().map(|p| p.dot(n)).fold(f64::MIN, f64::max);
-        let depth = reach * if outline.is_some() { rng.range(0.8, 0.93) } else { rng.range(0.72, 0.93) };
+        let depth = reach * if chip { rng.range(0.9, 0.96) } else if outline.is_some() { rng.range(0.86, 0.95) } else { rng.range(0.72, 0.93) };
         if let Ok(t) = crate::boolean::trim(&m, n * depth, -n) {
             if t.num_faces() >= 4 {
                 m = t;
+            }
+        }
+    }
+    // Without an outline the stone is brought back to the size asked for: chiselling makes it smaller.
+    if outline.is_none() {
+        if let Some((l, h)) = m.bbox() {
+            let (c, d) = ((l + h) * 0.5, (h - l).max(V3::splat(1e-9)));
+            for p in &mut m.positions {
+                *p = V3::new((p.x - c.x) * size.x / d.x, (p.y - c.y) * size.y / d.y, (p.z - c.z) * size.z / d.z);
             }
         }
     }

@@ -469,7 +469,7 @@ pub fn analyze(m: &Mesh, opt: &Options) -> Report {
                 message: format!("{} pairs of faces of the same shell pass through each other ({} faces involved)", own.len(), faces.len()),
                 element: "face", samples: sample(&faces),
                 locations: faces.iter().take(3).map(|&f| m.face_centroid(f as usize)).collect(),
-                fix: "undo the operation that pushed faces through each other, or `remesh` to rebuild a clean skin",
+                fix: "undo the operation that pushed faces through each other. After a boolean: run it again with \"ngons\": false, and move the cutter so none of its faces lies in the same plane as a face of the part (push it 1% past). Last resort: `remesh` rebuilds a clean skin but rounds edges",
             });
         }
         if !cross.is_empty() {
