@@ -77,6 +77,8 @@ START
   Generators do the heavy lifting: tree, facade, roof, strands, skin, loft.
   Which tool for which job: kiln guide tools
   Soft or irregular shapes:  kiln guide organic
+  Also there when they fit:  splines (sweep, patch, profile_loft) and
+                             voxels blockout -> rebuild (kiln guide tools)
   These models are for games. Decide a fair triangle budget for the asset
   from the task and record it (kiln do '{"op":"budget"}' lists typical ranges):
     kiln do '{"op":"budget","triangles":4000,"why":"..."}' --project m.kiln
