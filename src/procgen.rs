@@ -1742,7 +1742,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
                 let (nx, nz) = (ot.0 - sd.0, ot.1 - sd.1);
                 let l = (nx * nx + nz * nz).sqrt().max(1e-9);
                 let (nx, nz) = (nx / l, nz / l);
-                let lim = (sd.0 + ot.0) * 0.5 * nx + (sd.1 + ot.1) * 0.5 * nz + span * 0.05;
+                let lim = (sd.0 + ot.0) * 0.5 * nx + (sd.1 + ot.1) * 0.5 * nz + span * 0.12;
                 let mut out: Vec<(f64, f64)> = Vec::new();
                 for k in 0..poly.len() {
                     let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
@@ -1761,12 +1761,12 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
                 continue;
             }
             let (bx, bz) = (poly.iter().map(|p| p.0).sum::<f64>() / poly.len() as f64, poly.iter().map(|p| p.1).sum::<f64>() / poly.len() as f64);
-            let (d, shift) = (depth * rng.range(0.7, 1.0), depth * rng.range(-0.1, 0.1));
+            let (d, shift) = (depth * rng.range(0.88, 1.04), depth * rng.range(-0.04, 0.04));
             let mut v = Vec::new();
             for p in &poly {
                 v.push(V3::new(p.0, shift + d * rng.range(-0.15, 0.15), p.1));
                 for side in [-1.0, 1.0] {
-                    let k = rng.range(0.5, 0.8);
+                    let k = rng.range(0.62, 0.85);
                     v.push(V3::new(bx + (p.0 - bx) * k, shift + side * d * rng.range(0.4, 0.5), bz + (p.1 - bz) * k));
                 }
             }
@@ -1815,9 +1815,9 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         let ang = rng.range(0.0, std::f64::consts::PI);
         let t = u * ang.cos() + v * ang.sin();
         let w = n.cross(t).normalize();
-        let (len, wid, depth) = (span * rng.range(0.9, 1.35), big * rng.range(0.018, 0.03), big * rng.range(0.05, 0.08));
+        let (len, wid, depth) = (span * rng.range(1.5, 2.3), big * rng.range(0.12, 0.2), big * rng.range(0.04, 0.065));
         let p = c + w * span * rng.range(-0.25, 0.25);
-        let out = n * big * 0.05;
+        let out = n * big * 0.02;
         let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.42, p - n * depth - t * len * 0.42];
         if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
             if let Ok(cut) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {

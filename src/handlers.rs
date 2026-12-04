@@ -1902,7 +1902,7 @@ pub static OPS: &[OpDef] = &[
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. For boulders that are clearly several masses split by cracks."),
-        opt("cracks", "integer", "0, or 2 with outline", "Thin V-shaped creases cut across the largest visible faces, the dark lines a drawn rock has. 1 to 3 on a boulder; about 10 triangles each. 0 turns them off."),
+        opt("cracks", "integer", "0, or 2 with outline", "Shallow V-shaped valleys folded across the largest visible faces and on over their edges, so the stone reads as creased masses, not a smooth gem. 1 to 3 on a boulder; about 15 triangles each. 0 turns them off (the default with `blocks`, whose seams do the same job)."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
