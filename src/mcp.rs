@@ -53,7 +53,8 @@ pub fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "ops": {"type": "array", "description": "Operations to run in order.", "items": {"type": "object", "properties": {"op": {"type": "string"}}, "required": ["op"], "additionalProperties": true}},
-                    "atomic": {"type": "boolean", "description": "Roll back the whole batch if any operation fails. Default true."}
+                    "atomic": {"type": "boolean", "description": "Roll back the whole batch if any operation fails. Default true."},
+                    "full": {"type": "boolean", "description": "Keep every health summary. By default one that a later operation in the batch repeats for the same object is cut to its size."}
                 },
                 "required": ["ops"]
             }
@@ -130,6 +131,8 @@ pub fn tools() -> Value {
 pub struct Server {
     pub session: Session,
     pub project: Option<PathBuf>,
+    /// Append every tool call to this JSONL file (--log or KILN_LOG).
+    pub log: Option<PathBuf>,
 }
 
 impl Server {
@@ -143,6 +146,7 @@ impl Server {
 
     /// Returns (content blocks, is_error).
     fn call(&mut self, name: &str, args: &Value) -> (Vec<Value>, bool) {
+        let t0 = std::time::Instant::now();
         let empty = serde_json::Map::new();
         let amap = args.as_object().unwrap_or(&empty);
         let with_op = |op: &str| -> Value {
@@ -156,7 +160,10 @@ impl Server {
                     return (vec![json!({"type": "text", "text": "{\"ok\":false,\"error\":{\"code\":\"E_PARAM\",\"message\":\"kiln_run needs an 'ops' array of operation objects\"}}"})], true);
                 };
                 let atomic = args.get("atomic").and_then(|a| a.as_bool()).unwrap_or(true);
-                let r = self.session.run_batch(ops, atomic);
+                let mut r = self.session.run_batch(ops, atomic);
+                if !args.get("full").and_then(|f| f.as_bool()).unwrap_or(false) {
+                    crate::track::drop_superseded(&mut r);
+                }
                 let paths = r["results"].as_array().map(|l| l.iter().filter_map(|x| x["path"].as_str().filter(|p| p.ends_with(".png")).map(String::from)).collect()).unwrap_or_default();
                 (r, paths)
             }
@@ -176,6 +183,9 @@ impl Server {
             other => (json!({"ok": false, "error": {"code": "E_UNKNOWN_TOOL", "message": format!("unknown tool '{other}'")}}), vec![]),
         };
         self.save();
+        if let Some(l) = &self.log {
+            crate::track::log_call(l, "mcp", name, self.project.as_deref(), args, &result, t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let is_error = result["ok"] == json!(false);
         let mut content = vec![json!({"type": "text", "text": serde_json::to_string(&result).unwrap_or_default()})];
         for p in renders.iter().take(4) {

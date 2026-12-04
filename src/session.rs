@@ -83,6 +83,8 @@ pub struct Session {
     pub checkpoints: Vec<(String, Scene)>,
     /// Issue codes last reported per object, used to tell an agent what a step broke.
     health: RefCell<HashMap<String, (bool, Vec<String>)>>,
+    /// Pictures and exports made so far, to say when one no longer matches the model.
+    pub outputs: Vec<crate::track::Output>,
 }
 
 /// A point in the session's history that `rollback` can return to.
@@ -259,7 +261,7 @@ pub fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option
 
 impl Session {
     pub fn new(base_dir: PathBuf) -> Self {
-        Session { scene: Scene::default(), log: Vec::new(), history: Vec::new(), base_dir, render_counter: 0, render_dir: None, checkpoints: Vec::new(), health: RefCell::new(HashMap::new()) }
+        Session { scene: Scene::default(), log: Vec::new(), history: Vec::new(), base_dir, render_counter: 0, render_dir: None, checkpoints: Vec::new(), health: RefCell::new(HashMap::new()), outputs: Vec::new() }
     }
 
     pub fn resolve(&self, path: &str) -> PathBuf {
@@ -406,7 +408,11 @@ impl Session {
     /// Run one operation. Mutating operations are logged and can be undone.
     pub fn exec(&mut self, op: &Value) -> R {
         let dir = self.base_dir.clone();
-        self.exec_inner(op).map_err(|mut e| {
+        let r = self.exec_inner(op);
+        if let Ok(v) = &r {
+            crate::track::note(self, op, v);
+        }
+        r.map_err(|mut e| {
             if e.code == "E_IO" && e.hint.is_none() && e.message.contains("cannot read") {
                 e.hint = Some(format!("relative paths are taken from the --dir folder, here '{}' (the current directory when --dir is not given), not from where the project file is. Use a path relative to that folder or an absolute path", dir.display()));
             }
@@ -604,6 +610,14 @@ impl Session {
             }
         }
         let mut out = json!({"ok": true, "results": results});
+        // Which objects this batch changed, so nobody re-reads the whole scene to find out.
+        if let Some(c) = crate::track::changes(&scene0, &self.scene) {
+            out["changes"] = c;
+            let stale = crate::track::stale(self, false);
+            if !stale.is_empty() {
+                out["stale"] = json!(stale);
+            }
+        }
         if let Some(t) = crate::budget::status(self) {
             out["triangles"] = t;
         }
@@ -647,6 +661,7 @@ impl Session {
         json!({
             "kiln_project": 2, "units": "unitless (metres by convention)", "up_axis": "z", "log": self.log,
             "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "budget": self.scene.budget, "budget_why": self.scene.budget_why, "checkpoints": checkpoints,
+            "outputs": crate::track::to_json(&self.outputs),
         })
     }
 
@@ -663,6 +678,7 @@ impl Session {
         }
         self.log = v.get("log").and_then(|l| l.as_array()).cloned().unwrap_or_default();
         self.history.clear();
+        self.outputs = crate::track::from_json(v.get("outputs"));
         Ok(())
     }
 

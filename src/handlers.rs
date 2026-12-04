@@ -2331,6 +2331,13 @@ pub static OPS: &[OpDef] = &[
     op!("measure", "verify", op_measure, reads, "Size and position of an object and, with `to`, the gap, overlap and offset between two objects.", [
         OBJ, opt("to", "string", "none", "Second object."),
     ], r#"{"op":"measure","object":"lid","to":"body"}"#),
+    op!("contacts", "verify", crate::contact::op_contacts, reads, "How separate objects meet: for every pair that is close, whether the surfaces cross, touch, almost touch (with the gap) or one hides inside the other. Catches a wheel, hat, handle or door that floats just off the part it belongs on, which the per-object checks cannot see. Loose parts come with the exact `transform` that closes the gap, and objects that form separate groups are listed.", [
+        opt("objects", "string[]", "all", "Objects to check against each other. A * matches any run of characters."),
+        opt("object", "string[]", "none", "Only pairs that include these objects (e.g. [\"wheel_*\"]), checked against every other object."),
+        opt("near", "number", "auto", "Gap below which two parts count as almost touching. Default per pair: 12% of the smaller part's size, at most 3% of the whole model."),
+        opt("all", "boolean", "false", "Also list pairs that are apart (within `near` of each other's boxes)."),
+        opt("samples", "integer", "2000", "Surface points per object. More finds smaller gaps on large parts."),
+    ], r#"{"op":"contacts","object":["wheel_*"]}"#),
     op!("render", "verify", op_render, reads, "Render a labelled multi-view preview PNG. Problems are drawn on the image: back faces in magenta, open edges in red, non-manifold edges in orange.", [
         opt("objects", "string[]", "all", "Objects to draw."),
         opt("object", "string", "none", "Draw a single object."),

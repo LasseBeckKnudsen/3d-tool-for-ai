@@ -35,6 +35,10 @@ USAGE
       Rebuild a project from its operation log and report the result.
   kiln reference
       Print the HTML reference page (every tool, operation and the architecture).
+  kiln llms
+      Print llms.txt: a compact plain-text index of kiln for agents.
+  kiln logstats LOG [--pretty]
+      Totals over a call log: calls, failures, time, output size, operations.
 
 OPTIONS
   --project P   Load the scene from P before running and save it afterwards, so
@@ -48,6 +52,10 @@ OPTIONS
                 --project work/m.kiln and no --dir, "refs/a.jpg" is ./refs/a.jpg.
   --pretty      Indent the JSON output.
   --full        Print every operation's full result, however long the batch.
+                Without it, a health summary that a later operation in the same
+                batch repeats for the same object is cut to its size.
+  --log FILE    Append every call (input, result, time) to FILE as one JSON
+                line each; for studying a run later. KILN_LOG=FILE does the same.
 
 EXIT CODES
   0 success    1 an operation failed (details in the JSON)    2 bad usage
@@ -98,16 +106,18 @@ struct Cli {
     full: bool,
     json: bool,
     wireframe: bool,
+    log: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Cli, String> {
-    let mut c = Cli { positional: vec![], project: None, dir: None, out: None, size: None, pretty: false, atomic: true, wireframe: false, full: false, json: false };
+    let mut c = Cli { positional: vec![], project: None, dir: None, out: None, size: None, pretty: false, atomic: true, wireframe: false, full: false, json: false, log: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
             "--project" | "-p" => c.project = Some(PathBuf::from(val("--project")?)),
             "--dir" | "-d" => c.dir = Some(PathBuf::from(val("--dir")?)),
+            "--log" => c.log = Some(PathBuf::from(val("--log")?)),
             "-o" | "--out" => c.out = Some(val("-o")?),
             "--size" => c.size = Some(val("--size")?.parse().map_err(|_| "--size needs an integer")?),
             "--pretty" => c.pretty = true,
@@ -159,6 +169,7 @@ fn save_session(c: &Cli, s: &Session) -> Result<(), String> {
 }
 
 fn run_ops(c: &Cli, input: &str) -> ExitCode {
+    let t0 = std::time::Instant::now();
     let v: Value = match serde_json::from_str(input) {
         Ok(v) => v,
         Err(e) => return usage_error(&format!("the operations are not valid JSON: {e}")),
@@ -240,7 +251,11 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
         return usage_error(&e);
     }
     if !c.full {
+        kiln::track::drop_superseded(&mut result);
         shorten(&mut result);
+    }
+    if let Some(l) = kiln::track::log_path(c.log.as_deref()) {
+        kiln::track::log_call(&l, "cli", "run", c.project.as_deref(), &json!(ops), &result, t0.elapsed().as_secs_f64() * 1000.0);
     }
     print(&result, c.pretty);
     if result["ok"] == json!(true) { ExitCode::SUCCESS } else { ExitCode::from(1) }
@@ -372,7 +387,7 @@ fn main() -> ExitCode {
                 Ok(s) => s,
                 Err(e) => return usage_error(&e),
             };
-            Server { session, project: c.project.clone() }.serve();
+            Server { session, project: c.project.clone(), log: kiln::track::log_path(c.log.as_deref()) }.serve();
             ExitCode::SUCCESS
         }
         "inspect" | "render" | "convert" => {
@@ -404,6 +419,20 @@ fn main() -> ExitCode {
             let shown = if ok { result["results"][1].clone() } else { result };
             print(&shown, c.pretty);
             if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        "logstats" => {
+            let Some(file) = c.positional.first() else { return usage_error("`kiln logstats` needs a log file written with --log or KILN_LOG") };
+            match std::fs::read_to_string(file) {
+                Ok(t) => {
+                    print(&kiln::track::log_stats(&t), c.pretty);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => usage_error(&format!("cannot read log {file}: {e}")),
+            }
+        }
+        "llms" => {
+            print!("{}", kiln::reference::llms_txt());
+            ExitCode::SUCCESS
         }
         "replay" => {
             let Some(file) = c.positional.first() else { return usage_error("`kiln replay` needs a project file") };

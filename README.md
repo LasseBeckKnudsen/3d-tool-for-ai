@@ -49,6 +49,14 @@ the human layer:
 - **Built to be cheap to drive.** `kiln ops` is one line per operation, long batches print
   a short result, `repeat` and `scatter` replace outside scripts, and `export` reports
   what an agent would otherwise re-import to check.
+- **Fit between parts.** `contacts` checks every close pair of objects: crossing, touching,
+  almost touching (with the gap) or hidden inside. A wheel or hat that hangs just off the part
+  it belongs on comes with the exact move that closes the gap; `review` runs the same check.
+- **Staying in step.** Every batch lists which objects it added, changed and removed, and says
+  when an earlier export no longer matches the model; `review` also flags a stale last picture.
+  A health summary that a later step in the same batch repeats is cut to save tokens.
+- **Run logs for A/B tests.** `--log run.jsonl` (or `KILN_LOG`) records every call with its
+  operations, result and time; `kiln logstats run.jsonl` totals it.
 - **Reference images.** `reference_info` reads a picture's silhouette, `trace` turns it
   into a prism or a lathed solid, `carve` builds a solid from front, side and top views,
   and `reference` scores the model against the picture and says where it differs.
@@ -83,6 +91,12 @@ Add `--project model.kiln` to keep one model across separate invocations.
 
 Eight tools: `kiln_run`, `kiln_ops`, `kiln_render`, `kiln_inspect`, `kiln_scene`, `kiln_undo`,
 `kiln_review`, `kiln_guide`.
+
+## For agents
+
+[skills/kiln/SKILL.md](skills/kiln/SKILL.md) is a drop-in skill that teaches the loop in one page.
+[llms.txt](llms.txt) lists every command, MCP tool and operation on one line each; it is generated
+by `kiln llms` and a test fails when it is stale.
 
 ## Reference
 

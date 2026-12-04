@@ -331,6 +331,7 @@ pub fn step_hints(s: &Session, before: &HashMap<String, (bool, Vec<String>)>, v:
 /// Whole-scene critique: what a careful reviewer would point out before export.
 pub fn review(s: &Session) -> Value {
     let mut findings: Vec<Value> = Vec::new();
+    let contact_found = crate::contact::review_findings(s);
     let mut add = |sev: &str, object: &str, message: String, fix: &str| findings.push(json!({"severity": sev, "object": object, "message": message, "suggested_fix": fix}));
     let objs = &s.scene.objects;
     let boxes: Vec<Option<(V3, V3)>> = objs.iter().map(|(_, o)| o.mesh.bbox()).collect();
@@ -381,7 +382,7 @@ pub fn review(s: &Session) -> Value {
                 }
                 touching = true;
             }
-            if !touching {
+            if !touching && !contact_found.iter().any(|c| &c.1 == name || c.2.contains(&format!("'{name}'"))) {
                 add("warning", name, "floats apart from every other object".into(), "attach it with `align` (e.g. z \"outside_max\" on the object it sits on) or check positions with `measure`");
             }
         }
@@ -390,6 +391,15 @@ pub fn review(s: &Session) -> Value {
                 add("error", name, format!("spec check {} fails: {}", c["check"].as_str().unwrap_or(""), c["detail"].as_str().unwrap_or("")), "see the detail");
             }
         }
+    }
+    // Between objects: parts hanging just off another part, and boxes that meet while the surfaces do not.
+    for (sev, o, msg, fix) in contact_found {
+        add(sev, &o, msg, &fix);
+    }
+    // Pictures and files made from an older state of the model.
+    for line in crate::track::stale(s, true) {
+        let fix = if line.contains("exported") { "run the export again" } else { "{\"op\":\"render\"} and look before calling the model done" };
+        add("warning", "", line, fix);
     }
     if density.len() > 2 {
         let mut ds: Vec<f64> = density.iter().map(|d| d.1).collect();
@@ -574,7 +584,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Every model is seen from all sides. Depth is the dimension a picture hides: a tree crown, a rock, a body are about as deep as they are wide, a car is about 40% as wide as it is long. Check the side and top views for parts that came out flat, paper-thin, or floating free of what they belong to, and give thin things (leaves, plates, beards, cloth) real thickness or a bend.",
             "Match the picture's style before choosing tools. Faceted low-poly: few sides, flat shading, raw `mesh`, `hull`, `rock`, cones with 5 to 7 sides; no smoothing. Toy or hard surface: crisp `prism`, `lathe`, `box` with a 1-segment bevel, booleans. Cartoon: chunky, exaggerated, few large forms. Soft and organic (`skin`, `fuse`, `strands`, `sculpt`) only where the subject is soft. A small subject with a handful of parts (a potted plant with 8 leaves) is built part by part, not scattered.",
             "Boxes, spheres and cylinders are for blocking out only. Give every part the eye lands on real form before export: an outline (`prism`, `lathe`, `tube` with `radii`, `trace`), `bevel`, `taper`/`bend`/`twist`, `subdivide` + `sculpt`, `displace`, `inset` + `extrude`. The steps are in {\"op\":\"guide\",\"topic\":\"detail\"}; `review` and `export` tell you when a model is still mostly plain shapes.",
-            "Place parts with `align` rather than computing coordinates: {\"op\":\"align\",\"object\":\"lid\",\"to\":\"body\",\"x\":\"center\",\"y\":\"center\",\"z\":\"outside_max\"}. Use a small negative `gap` when the parts will be fused.",
+            "Place parts with `align` rather than computing coordinates: {\"op\":\"align\",\"object\":\"lid\",\"to\":\"body\",\"x\":\"center\",\"y\":\"center\",\"z\":\"outside_max\"}. Use a small negative `gap` when the parts will be fused. Then {\"op\":\"contacts\"} lists any part that hangs just off another (a wheel off its axle, a hat above the head) with the exact move that closes the gap.",
             "Select faces by meaning, not by id: face names such as \"top\" or \"side\" on primitives, {\"side\":\"+z\",\"extreme\":true}, or a box query. Preview a selection before using it: {\"op\":\"render\",\"object\":\"body\",\"highlight\":\"top\"}.",
             "State what done means early with `spec` (sizes, watertight, triangle budget, reference match). Each later result then reports which checks pass.",
             "Take a `checkpoint` before anything risky (bevel, boolean chains, decimate). `restore` returns to it; `compare` measures what changed since.",
