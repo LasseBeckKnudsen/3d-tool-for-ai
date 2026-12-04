@@ -273,10 +273,17 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
         }
     }
     let h = a.num_or("height", 1.0)?;
-    if h == 0.0 {
-        return Err(err("E_PARAM", "prism: height must not be 0"));
+    // Height 0 makes a card: the outline as one flat sheet seen from both sides (petals, leaves, flags, signs).
+    let card = h == 0.0;
+    let mut m = prim::prism(&pts, if card { 1.0 } else { h });
+    if card {
+        let keep: Vec<bool> = (0..m.num_faces()).map(|f| m.face_normal(f).z > 0.5).collect();
+        m.retain_faces(|f| keep[f]);
+        m.compact();
+        for p in &mut m.positions {
+            p.z = 0.0;
+        }
     }
-    let mut m = prim::prism(&pts, h);
     // Side and front profiles: draw the outline in the plane you see it in and extrude across.
     match a.str("axis")?.unwrap_or("z") {
         "z" => {}
@@ -294,7 +301,14 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
         o => return Err(err("E_PARAM", format!("prism: axis must be x, y or z, got \"{o}\""))),
     }
     name_by_direction(&mut m, false);
-    create(s, a, "prism", m)
+    let mut r = create(s, a, "prism", m)?;
+    if card {
+        if let Some(i) = r["object"].as_str().and_then(|n| s.scene.index(n)) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
+        r["note"] = json!("height 0 made a flat card: one sheet, drawn from both sides, the cheapest way to make a petal, leaf or flag. `bend` or `reshape` gives it a curve; booleans and bevels need a solid, so give it a height for those");
+    }
+    Ok(r)
 }
 fn op_lathe(s: &mut Session, a: &Args) -> R {
     let pts = points2(a, "profile")?;
@@ -1716,7 +1730,7 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"capsule","radius":0.2,"height":1}"#),
     op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid is centred on y=0, half of `height` to each side; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it is centred on x=0 the same way. The easiest way to make profile shapes.", [
         req("points", "[[x,y],...]", "Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected."),
-        opt("height", "number", "1", "Extrusion length along the axis."),
+        opt("height", "number", "1", "Extrusion length along the axis. 0 makes a flat two-sided card of the outline: a petal or leaf for 1 to 4 triangles instead of 12 to 20."),
         opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
     op!("lathe", "create", op_lathe, creates, "Revolve a profile around an axis (Z unless `axis` says otherwise): vases, bottles, wheels, knobs, bowls, barrels.", [
@@ -1805,6 +1819,8 @@ pub static OPS: &[OpDef] = &[
         opt("two_tone", "boolean", "true", "With foliage \"tiers\": scattered facets in a second, yellower green (object NAME_leaves_2), the low-poly look."),
         opt("droop", "number", "0.14", "With foliage \"tiers\": how far the rim points hang below the tier, as a share of its radius."),
         opt("notch", "number", "0.2", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
+        opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
+        opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
         opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes; each brings two small rim clumps and costs about 165 triangles in all (`max_triangles` limits only the wood). The clumps fill each `crown` ellipsoid out to its surface, lighter green in the upper part of the whole crown and darker below."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
@@ -1882,6 +1898,7 @@ pub static OPS: &[OpDef] = &[
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
         opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
         opt("face_toward", "vec3", "none", "Roll every blade about its length so its upper face leans toward this direction: [0,-1,0.3] shows the broad faces to the front camera, as a drawn plant does. Blades that would point straight at that side hang down instead of showing end-on. With `leaf_at` this is on by default toward the front and up ([0,-1,0.9]), so the leaves read from the front and still have depth from the side; [0,0,0] turns it off, and then the faces look up and outward."),
+        opt("face_outward", "number", "0.3", "With face_toward: how much each leaf also turns its face outward from the plant's axis, so leaves at the sides and back show a face from there too. 0 points every leaf the same way."),
         opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
         opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
@@ -1909,8 +1926,8 @@ pub static OPS: &[OpDef] = &[
         opt("cuts", "integer", "7, or 9 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
-        opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. For boulders that are clearly several masses split by cracks."),
-        opt("cracks", "integer", "0, or 2 with outline", "Shallow V-shaped valleys folded across the largest visible faces and on over their edges, so the stone reads as creased masses, not a smooth gem. 1 to 3 on a boulder; about 15 triangles each. 0 turns them off (the default with `blocks`, whose seams do the same job)."),
+        opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. Only for boulders that are clearly several separate masses; it has lost to the plain stone in blind comparisons, so render it beside the plain one and keep it only if it is clearly closer to the picture."),
+        opt("cracks", "integer", "0", "Shallow V-shaped valleys folded across the largest visible faces. Off by default: in blind comparisons the clean faceted stone beat the cracked one. Try 1 or 2 only when the picture shows a few strong creases, render close from two sides, and go back to 0 if any crease looks torn or like a slot."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
@@ -2218,7 +2235,7 @@ pub static OPS: &[OpDef] = &[
         opt("objects", "string[]", "all", "Objects to draw."),
         opt("object", "string", "none", "Draw a single object."),
         opt("focus", "string[]", "none", "Zoom in: fit the camera to these objects while still drawing everything else, e.g. [\"head\"] for a close-up of the face."),
-        opt("views", "view[]|string", "[\"front\",\"right\",\"top\",\"iso\"]", "Views in the sheet: front, back, left, right, top, bottom, iso, or {\"azimuth\":deg,\"elevation\":deg}. Shortcuts: \"turntable\" (8 views around) and \"all\" (6 sides)."),
+        opt("views", "view[]|string", "[\"front\",\"right\",\"top\",\"iso\"]", "Views in the sheet: front, back, left, right, top, bottom, iso, or {\"azimuth\":deg,\"elevation\":deg}. Shortcuts: \"turntable\" (8 views around) and \"all\" (6 sides). A positive azimuth moves the camera toward +X: a three-quarter picture in which the front is seen together with the side at picture RIGHT is azimuth +30 to +45, front with the side at picture left is -30 to -45."),
         opt("size", "integer", "512", "Pixels per view, 64 to 2048."),
         opt("wireframe", "boolean", "false", "Draw face edges to show topology."),
         opt("issues", "boolean", "true", "Draw the issue overlay."),
@@ -2278,7 +2295,7 @@ pub static OPS: &[OpDef] = &[
         opt("size", "integer", "512", "Pixels per view."),
         opt("path", "string", "auto", "Output PNG path."),
     ], r#"{"op":"section","object":"mug","axis":"y","at":0}"#),
-    op!("variants", "verify", h2::op_variants, reads, "Try several values of a parameter and see the results side by side in one picture, with statistics for each. The scene is left unchanged unless `keep` names a variant.", [
+    op!("variants", "verify", h2::op_variants, reads, "Try several values of a parameter and see the results side by side in one picture, with statistics for each. Put a `reference` among the ops and each variant reports its `reference_match`: the way to pick a seed. `objects` takes names and NAME* patterns of objects the ops create. The scene is left unchanged unless `keep` names a variant.", [
         req("ops", "op[]", "Operations to run for each variant. Use \"$name\" where a varied value goes, \"=expr\" for arithmetic on it (e.g. \"=r*2\"), or \"${name}\" inside a longer string."),
         req("vary", "object", "Values to try: {\"r\": [0.2, 0.3, 0.4]}. Several lists of equal length vary together."),
         opt("combine", "boolean", "false", "With several lists, try every combination instead of pairing them up."),

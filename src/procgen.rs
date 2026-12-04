@@ -98,13 +98,18 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         let trunk_r = a.pos("trunk_radius", h * 0.04)?;
         let droop = a.num_or("droop", 0.14)?.clamp(0.0, 1.0);
         let notch = a.num_or("notch", 0.2)?.clamp(0.0, 0.8);
+        let bulge = a.num_or("bulge", 0.0)?.clamp(0.0, 1.0);
+        let tier_widths: Vec<f64> = a.get("tier_widths").and_then(|v| v.as_array()).map(|l| l.iter().filter_map(|x| x.as_f64()).filter(|x| *x > 0.0).collect()).unwrap_or_default();
         let (mut leaves, mut light) = (Mesh::new(), Mesh::new());
         let two_tone = a.bool_or("two_tone", true)?;
         let span = h - trunk_h;
         let step = span / (tiers as f64 + 0.55);
         for i in 0..tiers {
             let f = if tiers == 1 { 0.0 } else { i as f64 / (tiers - 1) as f64 };
-            let r = width * (1.0 - 0.52 * f) * rng.range(0.93, 1.07);
+            let r = match tier_widths.get(i) {
+                Some(w) => *w,
+                None => width * (1.0 - 0.52 * f) * rng.range(0.93, 1.07),
+            };
             let zb = trunk_h + step * i as f64;
             let zt = if i + 1 == tiers { h } else { zb + step * 1.7 };
             let turn = rng.range(0.0, 6.283);
@@ -122,15 +127,22 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             for k in 0..n {
                 let (p, q) = (b + 2 + k, b + 2 + (k + 1) % n);
                 leaves.push_face(&[b + 1, q, p]);
-                if two_tone && rng.range(0.0, 1.0) < 0.42 {
-                    // Some facets in a second green: the faceted look without relying on lighting.
-                    let lb = light.positions.len() as u32;
-                    for v in [b, p, q] {
-                        light.add_vert(leaves.positions[v as usize]);
+                // Some facets in a second green: the faceted look without relying on lighting.
+                let pale = two_tone && rng.range(0.0, 1.0) < 0.42;
+                let (pp, qq, top) = (leaves.positions[p as usize], leaves.positions[q as usize], leaves.positions[b as usize]);
+                // `bulge` swells each tier with a ring a third of the way up, so the cone sides curve outward.
+                let mid = |v: V3| {
+                    let m = v + (top - v) * 0.36;
+                    V3::new(m.x * (1.0 + bulge * 0.45), m.y * (1.0 + bulge * 0.45), m.z)
+                };
+                let tris: Vec<[V3; 3]> = if bulge > 0.0 { vec![[mid(pp), pp, qq], [mid(pp), qq, mid(qq)], [top, mid(pp), mid(qq)]] } else { vec![[top, pp, qq]] };
+                let dst = if pale { &mut light } else { &mut leaves };
+                for t in tris {
+                    let lb = dst.positions.len() as u32;
+                    for v in t {
+                        dst.add_vert(v);
                     }
-                    light.push_face(&[lb, lb + 1, lb + 2]);
-                } else {
-                    leaves.push_face(&[b, p, q]);
+                    dst.push_face(&[lb, lb + 1, lb + 2]);
                 }
             }
         }
@@ -143,6 +155,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             }
             names.push(add_part(s, a, &name, t, a.color("color")?.unwrap_or([0.33, 0.22, 0.14]), None)?);
         }
+        crate::ops::weld(&mut leaves, 1e-9);
+        crate::ops::weld(&mut light, 1e-9);
         let tris = leaves.num_triangles() + light.num_triangles();
         let ln = if names.is_empty() { name.clone() } else { format!("{name}_leaves") };
         let lc = a.color("leaf_color")?.unwrap_or([0.2, 0.38, 0.2]);
@@ -161,7 +175,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         names.push(made_l);
         let first = names[0].clone();
         return done(s, a, &first, json!({"parts": names, "foliage_triangles": tris,
-            "next": "flat shaded on purpose. `tiers`, `points` (star points per tier), `width`, `droop` (how far the rim points hang) and `notch` (how deep the rim is cut between points) set the look; another `seed` turns and varies the tiers. A second green on some faces: `color` with `faces` and `as`"}));
+            "next": "flat shaded on purpose. `tiers`, `points` (star points per tier), `width`, `droop` (how far the rim points hang), `notch` (how deep the rim is cut between points), `bulge` (fat rounded tiers) and `tier_widths` (a radius per tier, bottom to top, read off the picture) set the look; another `seed` turns and varies the tiers. A second green on some faces: `color` with `faces` and `as`"}));
     }
     // Crown volumes: ellipsoids the branches grow into.
     let mut crowns: Vec<(V3, V3)> = vec![];
@@ -1310,6 +1324,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         None if placed.is_some() => Some(V3::new(0.0, -1.0, 0.9).normalize()),
         None => None,
     };
+    let face_outward = a.num_or("face_outward", 0.3)?.clamp(0.0, 3.0);
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
         let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
@@ -1324,6 +1339,8 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         // Blade: a spine with a rim on each side; folded along the spine, drooping toward the tip. It points away from the plant's axis.
         let pitch = (leaf_pitch + rng.range(-8.0, 8.0) + 25.0 * (1.0 - f)).to_radians();
         let mut d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        // Each leaf also turns its face a little outward from the plant, so side and back leaves are not edge-on from there.
+        let face_toward = face_toward.map(|ft| (ft + o * face_outward).normalize_or_zero()).filter(|v| v.length() > 1e-6);
         if let Some(ft) = face_toward {
             // A blade that would point at the viewer is seen end-on: swing it sideways and let it hang instead.
             let fh = V3::new(ft.x, ft.y, 0.0).normalize_or_zero();
@@ -1820,7 +1837,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         m = crate::ops::merge_coplanar(&m, 0.5);
     }
     // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
-    let cracks = a.int_or("cracks", if outline.is_some() && blocks < 2 { 2 } else { 0 })?.clamp(0, 12) as usize;
+    let cracks = a.int_or("cracks", 0)?.clamp(0, 12) as usize;
     let big = size.max_element();
     for _ in 0..cracks {
         // A crease across one of the large faces: pick the face by area, among those a viewer sees.

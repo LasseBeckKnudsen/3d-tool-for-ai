@@ -202,6 +202,25 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
         issues.retain(|k, _| live.contains(k));
         let tris: usize = s.scene.objects.iter().map(|(_, o)| o.mesh.num_triangles()).sum();
         result["at_a_glance"] = json!({"operations": ops.len(), "objects": live.len(), "triangles_total": tris, "objects_with_issues": issues, "hints": hints, "warnings": warnings});
+        // Pictures and the review verdict, so nobody has to dig through a long result list for them.
+        let mut pics = Vec::new();
+        let mut verdict = None;
+        if let Some(list) = result["results"].as_array() {
+            for r in list {
+                if let Some(p) = r["path"].as_str().filter(|p| p.ends_with(".png")) {
+                    pics.push(json!(p));
+                }
+                if r["op"] == json!("review") {
+                    verdict = Some(json!({"verdict": r["verdict"], "errors": r["errors"], "warnings": r["warnings"]}));
+                }
+            }
+        }
+        if let Some(v) = verdict {
+            result["at_a_glance"]["review"] = v;
+        }
+        if !pics.is_empty() {
+            result["at_a_glance"]["pictures"] = json!(pics);
+        }
     }
     if let Err(e) = save_session(c, &s) {
         return usage_error(&e);
@@ -242,6 +261,14 @@ fn shorten(result: &mut Value) {
 }
 
 fn main() -> ExitCode {
+    // Output piped into `head` closes early: end quietly instead of printing a panic.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.to_string().contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        default_hook(info);
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(|s| s.as_str()) else {
         print!("{HELP}");

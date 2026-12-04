@@ -472,10 +472,9 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
         return Err(err("E_PARAM", "variants: at most 4 views per variant"));
     }
     let size = a.int_or("size", 320)?.clamp(96, 1024);
-    let only = match a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()])) {
-        Some(l) => Some(crate::handlers::expand_names(s, a.op, l)?),
-        None => None,
-    };
+    // Names and NAME* patterns, matched against each variant's own scene: the objects usually do not exist yet.
+    let only: Option<Vec<String>> = a.strings("objects")?.or(a.str("object")?.map(|o| vec![o.to_string()]));
+    let wanted = |n: &str| only.as_ref().map_or(true, |l| l.iter().any(|g| g == n || g.strip_suffix('*').map_or(false, |p| n.starts_with(p))));
     let keep = match a.get("keep") {
         None => None,
         Some(k) => Some(k.as_u64().ok_or_else(|| err("E_PARAM", "variants: keep must be a variant number"))?),
@@ -487,12 +486,17 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
         let mark = s.mark();
         let mut failed: Option<Value> = None;
         let mut last_obj: Option<String> = None;
+        let mut ref_match: Option<Value> = None;
         for (oi, op) in ops.iter().enumerate() {
             let op = guide::substitute(op, vars).map_err(|e| err("E_PARAM", format!("variants: {e}")))?;
             match s.exec(&op) {
                 Ok(r) => {
                     if let Some(o) = r.get("object").and_then(|o| o.as_str()) {
                         last_obj = Some(o.to_string());
+                    }
+                    // A `reference` among the ops gives each variant its match score: the way to pick a seed.
+                    if let Some(m) = r.get("match").filter(|_| op.get("op").and_then(|o| o.as_str()) == Some("reference")) {
+                        ref_match = Some(m.clone());
                     }
                 }
                 Err(e) => {
@@ -510,7 +514,11 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
             }
             None => {
                 row["ok"] = json!(true);
-                if let Some(o) = only.as_ref().and_then(|o| o.first()).or(last_obj.as_ref()) {
+                if let Some(m) = &ref_match {
+                    row["reference_match"] = m.clone();
+                }
+                let first = if only.is_some() { s.scene.objects.iter().map(|(n, _)| n.clone()).find(|n| wanted(n)) } else { None };
+                if let Some(o) = first.as_ref().or(last_obj.as_ref()) {
                     row["object"] = json!(o);
                     row["result"] = s.brief(o);
                     if let Some((_, spec)) = s.scene.specs.iter().find(|(n, _)| n == o) {
@@ -540,7 +548,7 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
     let mut frame: Option<(V3, V3)> = None;
     for sc in scenes.iter().flatten() {
         for (n, o) in &sc.objects {
-            if only.as_ref().map_or(true, |l| l.contains(n)) {
+            if wanted(n) {
                 if let Some((lo, hi)) = o.mesh.bbox() {
                     frame = Some(frame.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
                 }
@@ -557,7 +565,7 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
                     .objects
                     .iter()
                     .enumerate()
-                    .filter(|(_, (n, _))| only.as_ref().map_or(true, |l| l.contains(n)))
+                    .filter(|(_, (n, _))| wanted(n))
                     .map(|(j, (_, o))| RenderObject { mesh: &o.mesh, color: sc.color_of(j), flagged_edges: &[], flagged_faces: &[], shade: o.shade, face_colors: None, mat: Some(&o.mat), tint: o.mat.tint })
                     .collect();
                 let opts = RenderOpts { views: views.clone(), size, frame, labels: views.len() > 1, axes: false, issues: false, ..Default::default() };
