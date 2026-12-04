@@ -566,6 +566,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     // Clumps: big squashed balls of clearly different sizes filling each crown volume, smaller ones round
     // their outer rims for the scalloped edge. Upper clumps are lighter than lower ones.
     let (mut clump_hi, mut clump_lo) = (Mesh::new(), Mesh::new());
+    let lumpy = if clumpy { a.num_or("lumpy", 0.6)?.clamp(0.0, 1.0) } else { 0.0 };
     let mut clump_count = 0;
     if clumpy {
         let total = a.int_or("clumps", 12)?.clamp(1, 60) as usize;
@@ -577,7 +578,6 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         // Lumpy: every clump is a cluster of leaves, not a smooth ball. Each vertex is pushed in or out at
         // random and some poke out as tufts, and the small clumps become more, smaller faceted clusters
         // that cost about the same triangles in total.
-        let lumpy = a.num_or("lumpy", 0.6)?.clamp(0.0, 1.0);
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         // A dark inner mass behind them all: whatever the crown volumes leave open shows dark leaves, not sky,
         // and a crown drawn only from the front still gets depth.
@@ -610,7 +610,9 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             let mut put = |centre: V3, rad: V3, sub: u32, rng: &mut Rng| {
                 // Small clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
                 let mut b = if sub == 0 {
-                    if lumpy > 0.0 { prim::icosphere(1.0, 0) } else { prim::uv_sphere(1.0, 7, 4) }
+                    if lumpy > 0.0 {
+                        prim::icosphere(1.0, 0)
+                    } else { prim::uv_sphere(1.0, 7, 4) }
                 } else {
                     prim::icosphere(1.0, sub)
                 };
@@ -674,7 +676,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         let mut names = vec![];
         if !clump_hi.positions.is_empty() {
             let toned = clump_hi.has_uvs();
-            let cn = add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(62.0))?;
+            let cn = add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(if lumpy > 0.0 { 180.0 } else { 62.0 }))?;
             if toned {
                 let sun = a.color("sun_color")?.unwrap_or([(leaf_color[0] * 1.16 + 0.05).min(1.0), (leaf_color[1] * 1.07 + 0.02).min(1.0), leaf_color[2] * 0.9]);
                 if tone_map(s, &cn, leaf_color, sun) {
@@ -684,7 +686,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             names.push(cn);
         }
         if !clump_lo.positions.is_empty() {
-            names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(62.0))?);
+            names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(if lumpy > 0.0 { 180.0 } else { 62.0 }))?);
         }
         extra["crown_objects"] = json!(names);
         extra["clumps"] = json!(clump_count);

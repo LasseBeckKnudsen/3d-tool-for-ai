@@ -74,7 +74,7 @@ pub fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "objects": {"type": "array", "items": {"type": "string"}, "description": "Objects to draw. Default: all."},
-                    "views": {"description": "List of front, back, left, right, top, bottom, iso or {\"azimuth\":deg,\"elevation\":deg}; or \"turntable\" (8 views around) or \"all\" (6 sides)."},
+                    "views": {"description": "Default front and iso (two views, cheap to look at). List of front, back, left, right, top, bottom, iso or {\"azimuth\":deg,\"elevation\":deg}; or \"turntable\" (8 views around) or \"all\" (6 sides)."},
                     "size": {"type": "integer", "description": "Pixels per view, 64 to 2048. Default 300."},
                     "object": {"type": "string", "description": "Draw one object."},
                     "wireframe": {"type": "boolean", "description": "Draw face edges to show topology. Default false."},

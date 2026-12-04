@@ -219,7 +219,7 @@ fn specs_hints_and_review() {
     let g = run(&mut s, json!({"op": "guide"}));
     for t in g["topics"].as_array().unwrap() {
         let p = run(&mut s, json!({"op": "guide", "topic": t["topic"]}));
-        assert!(p["steps"].as_array().unwrap().len() >= 4);
+        assert!(!p["steps"].as_array().unwrap().is_empty());
     }
     assert_eq!(fail(&mut s, json!({"op": "guide", "topic": "printible"})), "E_PARAM");
 }

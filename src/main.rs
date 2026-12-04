@@ -61,27 +61,11 @@ EXIT CODES
   0 success    1 an operation failed (details in the JSON)    2 bad usage
 
 START
-  First decide what the subject is. A character or creature seen from the
-  front starts with blockout, which builds a base body from the picture's
-  skeleton and lists its parts with sizes:
-    kiln do '{"op":"blockout","image":"ref.jpg","height":1.7}' --project m.kiln
-  Anything else (building, vehicle, weapon, prop, toy, plant, rock), or a
-  picture at a three-quarter angle: skip blockout. Read the proportions off
-  the picture, note the main parts with sizes, and build them directly.
-  Match the picture's style: low-poly stays faceted, a toy stays crisp.
-  Plain boxes, spheres and cylinders are for blocking out only; the steps from
-  blockout to finished asset: kiln guide detail
-  There is a recipe per kind of subject. Read yours before building:
-    kiln guide humanoid   (or creature, plant, building, nature, vehicle,
-    environment, prop; several at once is fine)
-  Generators do the heavy lifting: tree, facade, roof, strands, skin, loft.
-  Which tool for which job: kiln guide tools
-  Soft or irregular shapes:  kiln guide organic
-  Also there when they fit:  splines (sweep, patch, profile_loft) and
-                             voxels blockout -> rebuild (kiln guide tools)
-  These models are for games: triangles are a cost. There is no budget;
-  every batch reports the total and you judge from the render whether extra
-  triangles clearly improve the look. Rules: kiln guide game_asset
+  Read the proportions off the picture, then pick tools: kiln guide tools
+  Short recipes per subject: kiln guide plant (or humanoid, creature,
+  building, nature, vehicle, prop). Each tool explains itself: kiln ops NAME
+  Write the whole model as one JSON file (reset ... render), run it, look,
+  edit, run again. Triangles are a cost and there is no budget: you judge.
 
 MANY INSTANCES
   kiln has no server and no shared state: every call is its own process
