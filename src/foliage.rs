@@ -132,6 +132,8 @@ pub struct Spec {
     pub size: (f64, f64),
     /// True when `size` is a share of the nearest crown volume's radius, not a length.
     pub relative: bool,
+    /// With `on`: one leaf scale for the whole crown (its pieces can be tiny tufts).
+    pub size_ref: Option<f64>,
     pub count: Option<usize>,
     pub density: f64,
     pub depth: f64,
@@ -183,6 +185,9 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
         if !spec.relative {
             return 1.0;
         }
+        if let Some(r) = spec.size_ref {
+            return r;
+        }
         shell
             .iter()
             .map(|e| {
@@ -192,7 +197,7 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
             .map_or(1.0, |x| x.1)
     };
-    let mean_r = if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).sum::<f64>() / shell.len().max(1) as f64 } else { 1.0 };
+    let mean_r = if let (true, Some(r)) = (spec.relative, spec.size_ref) { r } else if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).sum::<f64>() / shell.len().max(1) as f64 } else { 1.0 };
     let mean = 0.5 * (spec.size.0 + spec.size.1) * mean_r;
     let per = leaf_area(&leaf).max(1e-6) * mean * mean;
     let shingle = spec.arrange != "random";
@@ -218,11 +223,11 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
     let mut spots: Vec<(V3, V3)> = vec![];
     if shingle {
         // Spacing follows how much of its length a leaf covers: lacy shapes (maple, star) sit closer.
-        let fill = (leaf_area(&leaf).sqrt() * 0.72).clamp(0.25, 0.6);
+        let fill = (leaf_area(&leaf).sqrt() * 0.62 * spec.width.sqrt()).clamp(0.22, 0.6);
         let gap = mean * fill / spec.density.sqrt();
         let gap_at = |p: V3| 0.5 * (spec.size.0 + spec.size.1) * local(p) * fill / spec.density.sqrt();
         let want = spec.count.unwrap_or(usize::MAX);
-        let max_r = if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).fold(0.0, f64::max) } else { 1.0 };
+        let max_r = if let (true, Some(r)) = (spec.relative, spec.size_ref) { r } else if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).fold(0.0, f64::max) } else { 1.0 };
         let cell = (0.5 * (spec.size.0 + spec.size.1) * max_r * fill / spec.density.sqrt()).max(gap).max(1e-9);
         let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<V3>> = std::collections::HashMap::new();
         let key = |p: V3| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
@@ -249,6 +254,34 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
             if ok {
                 grid.entry(k).or_default().push(p);
                 spots.push((p, n));
+            }
+        }
+        // Fill pass: any surface point farther than a leaf's reach from every leaf centre is a hole that
+        // would show the inside; put a leaf there.
+        if spec.count.is_none() {
+            let reach = |p: V3| 0.5 * (spec.size.0 + spec.size.1) * local(p) * (leaf_area(&leaf) / std::f64::consts::PI).sqrt() * 1.05;
+            for _ in 0..(tries / 3) {
+                let (p, n) = pick(&mut rng);
+                let k = key(p);
+                let r = reach(p);
+                let span = (r / cell).ceil() as i64;
+                let mut hit = false;
+                'f: for dx in -span..=span {
+                    for dy in -span..=span {
+                        for dz in -span..=span {
+                            if let Some(l) = grid.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
+                                if l.iter().any(|q| (*q - p).length() < r) {
+                                    hit = true;
+                                    break 'f;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !hit {
+                    grid.entry(k).or_default().push(p);
+                    spots.push((p, n));
+                }
             }
         }
     } else {
@@ -308,7 +341,7 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
         covered += unit * size * size;
         let x = y.cross(z);
         // The stem end tucks under the leaf above it.
-        let base = pos - y * size * if shingle { 0.35 } else { 0.3 };
+        let base = pos - y * size * if shingle { 0.5 } else { 0.3 };
         let mut c = leaf.clone();
         for p in &mut c.positions {
             *p = base + (x * p.x + y * p.y + z * p.z) * size;
@@ -372,6 +405,7 @@ pub fn spec_from(a: &Args, mean_radius: f64) -> Result<Spec, KilnError> {
     let relative = !a.has("size");
     let _ = mean_radius;
     Ok(Spec {
+        size_ref: None,
         relative,
         leaf: a.str("leaf")?.unwrap_or("oval").to_string(),
         width: a.num_or("width", 1.0)?.clamp(0.2, 3.0),
@@ -411,15 +445,35 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
         let mut v = vec![];
         for n in &on {
             let m = s.mesh(n)?.clone();
-            let (lo, hi) = m.bbox().ok_or_else(|| err("E_NO_OP", format!("foliage: '{n}' has no surface")))?;
-            let (c, r) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(V3::splat(1e-6)));
-            shell.push([c.x, c.y, c.z, r.x, r.y, r.z]);
-            v.push(m);
+            if m.bbox().is_none() {
+                return Err(err("E_NO_OP", format!("foliage: '{n}' has no surface")));
+            }
+            // Every separate piece (each clump of a tree crown) is its own shading volume, so lumps stay lumps.
+            let (ids, k) = crate::mesh::face_components(&m);
+            for c in 0..k as u32 {
+                let mut part = m.clone();
+                part.retain_faces(|f| ids[f] == c);
+                part.compact();
+                let Some((lo, hi)) = part.bbox() else { continue };
+                let (cc, r) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(V3::splat(1e-6)));
+                shell.push([cc.x, cc.y, cc.z, r.x, r.y, r.z]);
+                v.push(part);
+            }
         }
         v
     };
     let mean = shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).sum::<f64>() / shell.len() as f64;
-    let spec = spec_from(a, mean)?;
+    let mut spec = spec_from(a, mean)?;
+    if !on.is_empty() {
+        // Volume-weighted radius: the big masses set the leaf scale, not the small tufts on them.
+        let (mut vs, mut rs) = (0.0, 0.0);
+        for e in &shell {
+            let v = e[3] * e[4] * e[5];
+            vs += v;
+            rs += v * (e[3] + e[4] + e[5]) / 3.0;
+        }
+        spec.size_ref = Some(if vs > 0.0 { rs / vs } else { mean });
+    }
     let (main, second, count, coverage) = grow(&spec, &shell, &surf).map_err(|m| err("E_PARAM", format!("foliage: {m}")).hint(format!("leaves: {}", LEAVES.iter().map(|l| l.0).collect::<Vec<_>>().join(", "))))?;
     let color = a.color("color")?.unwrap_or([0.33, 0.56, 0.2]);
     let replace = a.bool_or("replace", false)?;
@@ -455,9 +509,20 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
             for n in &on {
                 if let Some(i) = s.scene.index(n) {
                     s.scene.objects[i].1.color = Some(cc);
+                    s.scene.objects[i].1.mat.texture = None;
+                    s.scene.objects[i].1.mesh = std::sync::Arc::new({
+                        let mut m = (*s.scene.objects[i].1.mesh).clone();
+                        m.uvs.clear();
+                        m
+                    });
                 }
                 set_shell(s, n, &shell, false);
             }
+        }
+    } else if !on.is_empty() {
+        // The leaves cover the shape on their own: the shape under them is hidden triangles, so it goes.
+        for n in &on {
+            s.remove(n)?;
         }
     }
     let tris: usize = objects.iter().filter_map(|n| s.mesh(n).ok()).map(|m| m.num_triangles()).sum();
@@ -467,6 +532,7 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
         "leaf": spec.leaf,
         "coverage": (coverage * 100.0).round() / 100.0,
         "core": want_core,
+        "removed": if !want_core && !on.is_empty() { json!(on) } else { json!([]) },
         "triangles": tris,
         "note": "every leaf is lit by the crown's smooth shape (its normals), so the mass shades softly while the edge stays leafy. Fewer, bigger leaves ('size', 'density') cost fewer triangles; 'leaf' picks the shape, 'color'/'color2'/'mix' the tones",
     }))
