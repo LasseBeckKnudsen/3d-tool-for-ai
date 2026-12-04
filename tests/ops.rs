@@ -431,3 +431,26 @@ fn voxel_shapes_keep_position_and_upright_loft() {
     assert!(size[2].as_f64().unwrap() > 0.65 && size[0].as_f64().unwrap() > size[1].as_f64().unwrap(), "{size}");
     clean(&mut s, "torso");
 }
+
+#[test]
+fn rebuild_slanted_limbs_in_pieces() {
+    let mut s = session();
+    // A body with one arm sloping down and out at 45 degrees.
+    run(&mut s, json!({"op":"voxels","name":"fig","cell":0.04,"smooth":0,"shapes":[{"line":[[0,0,0.4],[0,0,1.2]],"radius":0.18},{"line":[[0.15,0,1.1],[0.65,0,0.6]],"radius":0.06}]}));
+    // A slanted axis follows the arm: one piece, few rings.
+    let r = run(&mut s, json!({"op":"rebuild","object":"fig","axis":[1,0,-1],"as":"arm_only"}));
+    assert!(r["triangles"].as_u64().unwrap() > 0, "{r}");
+    let r = run(&mut s, json!({"op":"rebuild","object":"fig","as":"parts","pieces":[
+        {"name":"torso","box":[[-0.3,-0.3,0.3],[0.2,0.3,1.3]],"axis":"z"},
+        {"name":"arm","box":[[0.2,-0.3,0.4],[0.8,0.3,1.2]],"axis":[0.7,0,-0.7]}
+    ]}));
+    let built = r["pieces_built"].as_array().unwrap();
+    assert_eq!(built.len(), 2, "{r}");
+    assert!(built.iter().all(|p| p["triangles"].as_u64().unwrap() > 0), "{r}");
+    let r = run(&mut s, json!({"op":"inspect","object":"parts"}));
+    let bb = &r["bbox"];
+    assert!(bb["max"][0].as_f64().unwrap_or(bb["size"][0].as_f64().unwrap()) > 0.5, "arm kept: {bb}");
+    // A piece box that misses the blockout is an error naming the piece.
+    let e = s.exec(&json!({"op":"rebuild","object":"fig","pieces":[{"name":"nothing","box":[[5,5,5],[6,6,6]]}]}));
+    assert!(e.is_err());
+}

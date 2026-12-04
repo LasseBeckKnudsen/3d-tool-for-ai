@@ -858,15 +858,24 @@ fn block_size(m: &Mesh) -> Option<f64> {
     best.is_finite().then_some(best)
 }
 
-pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
+/// One rebuild of a blockout (optionally clipped to a box, optionally along a slanted
+/// axis): the mesh, details for the result, grid cell, softening and block size.
+fn rebuild_core(src_in: &Mesh, a: &Args, clip: Option<(V3, V3)>) -> Result<(Mesh, Value, f64, f64, Option<f64>), KilnError> {
     let op = "rebuild";
-    let names: Vec<String> = crate::handlers::group_names(s, a)?;
-    if names.is_empty() {
-        return Err(bad(op, "no objects matched"));
+    // A slanted axis: turn the blockout so that direction points up, rebuild along z, turn back.
+    let dir = match a.get("axis") {
+        Some(Value::Array(_)) => Some(a.vec3("axis")?.unwrap().normalize_or_zero()).filter(|d| d.length() > 0.5),
+        _ => None,
+    };
+    if a.get("axis").map_or(false, |v| v.is_array()) && dir.is_none() {
+        return Err(bad(op, "a direction 'axis' must be a non-zero [x, y, z]"));
     }
-    let mut src = Mesh::new();
-    for n in &names {
-        src.append(s.mesh(n)?);
+    let q = dir.map(|d| glam::DQuat::from_rotation_arc(d, V3::Z)).unwrap_or(glam::DQuat::IDENTITY);
+    let mut src = src_in.clone();
+    if dir.is_some() {
+        for p in &mut src.positions {
+            *p = q * *p;
+        }
     }
     let (lo, hi) = src.bbox().ok_or_else(|| bad(op, "the object is empty"))?;
     let ext = hi - lo;
@@ -882,18 +891,36 @@ pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
         Some(_) => return Err(bad(op, "'soften' is 0 or more (scene units)")),
         None => blocks.map(|b| b * 0.9).unwrap_or(cell * 1.5),
     };
-    let g = voxelize(&src, cell).ok_or_else(|| bad(op, "the object is empty"))?;
+    let mut g = voxelize(&src, cell).ok_or_else(|| bad(op, "the object is empty"))?;
+    if let Some((blo, bhi)) = clip {
+        let (blo, bhi) = (blo.min(bhi), blo.max(bhi));
+        let qi = q.inverse();
+        for k in 0..g.n[2] {
+            for j in 0..g.n[1] {
+                for i in 0..g.n[0] {
+                    let w = qi * g.node(i, j, k);
+                    if w.x < blo.x || w.y < blo.y || w.z < blo.z || w.x > bhi.x || w.y > bhi.y || w.z > bhi.z {
+                        let id = g.idx(i, j, k);
+                        g.inside[id] = false;
+                    }
+                }
+            }
+        }
+    }
     if !g.inside.iter().any(|x| *x) {
         return Err(err("E_GEOMETRY", "rebuild: the blockout encloses no volume (it must be closed: boxes, voxels, primitives, a carve result)").hint("run `repair` first, or `inspect` to see the holes"));
     }
     let target = a.int_or("triangles", 0)? as usize;
-    let src_tris = src.num_triangles();
     let mut extra = json!({});
     let mut out = match method {
         "planes" | "smooth" => {
             let mut m = crate::remesh::surface_nets(&g);
             let passes = ((soften / cell).powi(2) * 2.0).round().clamp(1.0, 60.0) as u32;
-            crate::ops::smooth(&mut m, passes, 0.5, false);
+            // Taubin passes (shrink, then inflate) so thin parts keep their thickness.
+            for _ in 0..passes {
+                crate::ops::smooth(&mut m, 1, 0.5, false);
+                crate::ops::smooth(&mut m, 1, -0.53, false);
+            }
             let t = if target > 0 { target } else if method == "planes" { 240 } else { 1500 };
             if m.num_triangles() > t {
                 m = crate::ops::decimate(&m, t);
@@ -905,7 +932,7 @@ pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
             m
         }
         _ => {
-            let ax = match a.str("axis")? {
+            let ax = match if dir.is_some() { Some("z") } else { a.str("axis")? } {
                 Some("x") => 0,
                 Some("y") => 1,
                 Some("z") => 2,
@@ -1065,6 +1092,21 @@ pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
             let step = ext[ax] / picked.len().max(1) as f64;
             for ch in &chains {
                 let mut rs = ch.rings.clone();
+                // Smooth along the chain too, so block steps across the axis (a slanted limb) do
+                // not show as a zig-zag: Taubin over corresponding points of neighbouring rings.
+                if rs.len() > 2 {
+                    for _ in 0..3 {
+                        for f in [0.5, -0.53] {
+                            let prev_rs = rs.clone();
+                            for i in 1..rs.len() - 1 {
+                                for j in 0..rs[i].1.len() {
+                                    let avg = (prev_rs[i - 1].1[j] + prev_rs[i + 1].1[j]) * 0.5;
+                                    rs[i].1[j] = prev_rs[i].1[j] + (avg - prev_rs[i].1[j]) * f;
+                                }
+                            }
+                        }
+                    }
+                }
                 prune_rings(&mut rs, (soften * 0.35).max(cell * 0.4));
                 if rs.len() == 1 {
                     // A single station: give it some thickness.
@@ -1107,6 +1149,70 @@ pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
                 extra["pieces_note"] = json!(format!("the outlines split into {} pieces along {} (legs, arms, branches, wheels). Each is its own closed tube; overlapping pieces are fine for a game asset, or melt them with `fuse`. Parts that run across the axis (arms on a standing figure) come out as stacks of flat rings: rebuild those parts separately with their own axis", chains.len(), ["x", "y", "z"][ax]));
             }
             m
+        }
+    };
+    if dir.is_some() {
+        let qi = q.inverse();
+        for p in &mut out.positions {
+            *p = qi * *p;
+        }
+    }
+    if let Some(o) = extra.as_object_mut() {
+        if let Some(d) = dir {
+            o.insert("axis".into(), json!([r3(d.x), r3(d.y), r3(d.z)]));
+        }
+    }
+    Ok((out, extra, cell, soften, blocks))
+}
+
+pub fn op_rebuild(s: &mut Session, a: &Args) -> R {
+    let op = "rebuild";
+    let names: Vec<String> = crate::handlers::group_names(s, a)?;
+    if names.is_empty() {
+        return Err(bad(op, "no objects matched"));
+    }
+    let mut src = Mesh::new();
+    for n in &names {
+        src.append(s.mesh(n)?);
+    }
+    let src_tris = src.num_triangles();
+    let method = a.str("method")?.unwrap_or("sections");
+    let (mut out, extra, cell, soften, blocks) = match a.get("pieces") {
+        None => rebuild_core(&src, a, None)?,
+        Some(pv) => {
+            let list = pv.as_array().filter(|l| !l.is_empty()).ok_or_else(|| bad(op, "'pieces' is a list of {\"box\": [[x0,y0,z0],[x1,y1,z1]], \"axis\": ..., ...}"))?;
+            let mut all = Mesh::new();
+            let mut infos = vec![];
+            let mut last = (0.0, 0.0, None);
+            for (i, pc) in list.iter().enumerate() {
+                let o = pc.as_object().ok_or_else(|| bad(op, "every piece is an object"))?;
+                for k in o.keys() {
+                    if !["box", "axis", "method", "rings", "segments", "soften", "triangles", "resolution", "name"].contains(&k.as_str()) {
+                        return Err(bad(op, format!("unknown piece field '{k}' (use box, axis, method, rings, segments, soften, triangles, resolution, name)")));
+                    }
+                }
+                let bx = o.get("box").and_then(|b| b.as_array()).filter(|b| b.len() == 2).and_then(|b| Some((crate::session::parse_vec3(&b[0])?, crate::session::parse_vec3(&b[1])?)))
+                    .ok_or_else(|| bad(op, format!("piece {i} needs 'box': [[x0,y0,z0],[x1,y1,z1]], the part of the blockout it rebuilds")))?;
+                let mut merged = a.map.clone();
+                merged.remove("pieces");
+                for (k, v) in o {
+                    if k != "box" && k != "name" {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+                let pa = Args { op: a.op, map: &merged };
+                let (m, ex, c, sf, bl) = rebuild_core(&src, &pa, Some(bx)).map_err(|e| bad(op, format!("piece {} ({}): {}", i, o.get("name").and_then(|n| n.as_str()).unwrap_or("unnamed"), e.message)))?;
+                let mut info = json!({"piece": o.get("name").cloned().unwrap_or(json!(i)), "triangles": m.num_triangles()});
+                for k in ["axis", "pieces", "stations"] {
+                    if let Some(x) = ex.get(k) {
+                        info[k] = x.clone();
+                    }
+                }
+                infos.push(info);
+                all.append(&m);
+                last = (c, sf, bl);
+            }
+            (all, json!({"pieces_built": infos}), last.0, last.1, last.2)
         }
     };
     if out.num_faces() == 0 {

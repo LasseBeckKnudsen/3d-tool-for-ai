@@ -133,7 +133,7 @@ Each is {"op": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives 
 - name_faces(object, faces, name): Give a set of faces a name.
 - unwrap(object, method?, angle?, axis?, margin?): Create UV texture coordinates and report their quality.
 - remesh(object, resolution?, voxel_size?, smooth?): Rebuild a closed object as one even all-quad skin (voxel remesh).
-- rebuild(object?, objects?, method?, axis?, rings?, segments?, soften?, triangles?, resolution?, as?, replace?): The second half of the voxel-first workflow: take a closed blockout (cubes from `voxels` with smooth 0, a pile of boxes and spheres, a `carve` result) and rebuild it as clean game geometry that follows the blockout's volume and lines.
+- rebuild(object?, objects?, method?, pieces?, axis?, rings?, segments?, soften?, triangles?, resolution?, as?, replace?): The second half of the voxel-first workflow: take a closed blockout (cubes from `voxels` with smooth 0, a pile of boxes and spheres, a `carve` result) and rebuild it as clean game geometry that follows the blockout's volume and lines.
 - quads(object, angle?): Pair neighbouring triangles into quads where the pair is flat and well shaped.
 - optimize(object, ratio?, target_triangles?, methods?, apply?, as?, max_deviation_percent?): Try several ways of reducing triangles and measure each against the original (deviation, volume change, watertightness, issues).
 
