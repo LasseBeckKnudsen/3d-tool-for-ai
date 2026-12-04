@@ -37,6 +37,7 @@ object: transform align duplicate delete rename color material join separate sha
 edit: extrude inset bevel subdivide triangulate merge_coplanar weld cleanup recalc_normals flip delete_faces fill_holes mirror array radial_array solidify smooth decimate displace fuse sculpt twist taper bend boolean trim repair project_texture name_faces unwrap remesh rebuild quads optimize
 verify: scene inspect faces measure contacts render review spec check compare section variants uv_layout zoom segment reference_info reference
 io: import export
+material: shader
 session: undo reset checkpoint restore recipe_save recipe recipes draw_texture repeat guide ops
 
 More: docs/reference.html (every tool, check and the architecture), skills/kiln/SKILL.md.

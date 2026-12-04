@@ -481,4 +481,46 @@ fn humanoid_starting_bodies() {
     let sh = get("UpperArm.L").unwrap()["path"][0][2].as_f64().unwrap();
     assert!((hand["path"][0][2].as_f64().unwrap() - sh).abs() < 0.06, "arms 0 is a T-pose");
     assert!(fail(&mut s, json!({"op": "humanoid", "base": "robot"})).starts_with("E_PARAM"));
+
+fn foliage_cards_export_to_the_engine_with_the_foliage_shader() {
+    let mut s = session();
+    let crown = json!([{"center": [0, 0, 2], "size": [1, 1, 0.8]}]);
+    let mesh = run(&mut s, json!({"op": "foliage", "crown": crown, "leaf": "oval", "name": "m"}));
+    let cards = run(&mut s, json!({"op": "foliage", "crown": crown, "leaf": "oval", "style": "cards", "name": "c"}));
+    assert_eq!(cards["style"], "cards");
+    assert!(std::path::Path::new(cards["atlas"].as_str().unwrap()).is_file(), "the atlas is written");
+    assert!(cards["triangles"].as_u64().unwrap() < mesh["triangles"].as_u64().unwrap(), "cards cost fewer triangles: {} vs {}", cards["triangles"], mesh["triangles"]);
+    let square = run(&mut s, json!({"op": "foliage", "crown": crown, "leaf": "oval", "style": "cards", "card_shape": "square", "name": "q"}));
+    assert!(square["triangles"].as_u64().unwrap() < cards["triangles"].as_u64().unwrap());
+    // A game project folder: the shader goes to its assets/materials/kiln/.
+    let game = std::env::temp_dir().join(format!("kiln_game_{}", std::process::id()));
+    std::fs::create_dir_all(game.join("assets/models")).unwrap();
+    std::fs::write(game.join("project.gameengine.json"), "{}").unwrap();
+    let glb = game.join("assets/models/bush.glb");
+    let r = run(&mut s, json!({"op": "export", "path": glb.to_string_lossy(), "objects": ["c", "c_core"], "engine": true}));
+    assert_eq!(r["engine"]["materials"][0]["shader"], "foliage");
+    let meta = std::fs::read_to_string(game.join("assets/models/bush.glb.gmeta")).unwrap();
+    assert!(meta.contains("[settings.materials.\"c\"]") && meta.contains(kiln::shaders::SHADERS[0].guid) && meta.contains("windHeight"), "{meta}");
+    assert!(!meta.contains("c_core"), "the core keeps the engine's standard material");
+    let ts = std::fs::read_to_string(game.join("assets/materials/kiln/foliage.material.ts")).unwrap();
+    assert!(ts.contains("blend: 'mask'") && ts.contains("vertexOffset"));
+    let again = std::fs::read_to_string(game.join("assets/models/bush.glb.gmeta")).unwrap();
+    run(&mut s, json!({"op": "export", "path": glb.to_string_lossy(), "objects": ["c"], "engine": true}));
+    assert_eq!(std::fs::read_to_string(game.join("assets/models/bush.glb.gmeta")).unwrap().lines().next(), again.lines().next(), "re-export keeps the model's GUID");
+}
+
+#[test]
+fn shader_op_lists_reads_and_assigns() {
+    let mut s = session();
+    let list = run(&mut s, json!({"op": "shader"}));
+    assert_eq!(list["shaders"][0]["shader"], "foliage");
+    let one = run(&mut s, json!({"op": "shader", "name": "foliage"}));
+    assert!(one["shader"]["source"].as_str().unwrap().contains("@gameengine/materials"));
+    run(&mut s, json!({"op": "box", "name": "hedge"}));
+    run(&mut s, json!({"op": "shader", "name": "foliage", "objects": ["hedge"], "params": {"windStrength": 0.02}}));
+    assert_eq!(fail(&mut s, json!({"op": "shader", "name": "foliage", "objects": ["hedge"], "params": {"wobble": 1}})), "E_PARAM");
+    assert_eq!(fail(&mut s, json!({"op": "shader", "name": "water", "objects": ["hedge"]})), "E_PARAM");
+    let info = run(&mut s, json!({"op": "inspect", "object": "hedge"}));
+    let _ = info;
+    run(&mut s, json!({"op": "shader", "name": "none", "objects": ["hedge"]}));
 }
