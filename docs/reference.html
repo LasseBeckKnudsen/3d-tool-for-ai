@@ -618,7 +618,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>side_corners</code></td><td>true | integer[]</td><td><code>none</code></td><td>Indices of side outline points that stay sharp (the bumper's corner, the windscreen's foot).</td></tr>
 <tr><td><code>top_corners</code></td><td>true | integer[]</td><td><code>none</code></td><td>Indices of top outline points that stay sharp.</td></tr>
 <tr><td><code>axis</code></td><td>x | y</td><td><code>x</code></td><td>The direction of the length.</td></tr>
-<tr><td><code>rings</code></td><td>integer</td><td><code>18</code></td><td>Cross-sections along the length; they crowd where the outlines change.</td></tr>
+<tr><td><code>rings</code></td><td>integer</td><td><code>18</code></td><td>The most cross-sections along the length; they crowd where the outlines change, and rings that a straight blend of their neighbours would reproduce are left out (the result reports how many stayed). Straight stretches cost nothing.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Points round each cross-section.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends.</td></tr>
 </tbody></table></div>
@@ -1023,7 +1023,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>objects</code></td><td>string[]</td><td><code>none</code></td><td>Several blockout parts rebuilt as one volume (patterns with * work).</td></tr>
 <tr><td><code>method</code></td><td>sections | planes | smooth</td><td><code>sections</code></td><td>How to rebuild (see above).</td></tr>
 <tr><td><code>axis</code></td><td>x | y | z</td><td><code>auto</code></td><td>Sections only: the direction the outlines are stacked along. Default: z when the shape is about as tall as it is long, otherwise its longest side. A car or a fish: x (its length); a standing figure, a vase, a tree trunk: z.</td></tr>
-<tr><td><code>rings</code></td><td>integer</td><td><code>14</code></td><td>Sections only: how many cross-sections.</td></tr>
+<tr><td><code>rings</code></td><td>integer</td><td><code>14</code></td><td>Sections only: the most cross-sections; rings that a straight blend of their neighbours would reproduce are left out, so flat stretches cost nothing (the result reports `stations`).</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>12</code></td><td>Sections only: points round each cross-section.</td></tr>
 <tr><td><code>soften</code></td><td>number</td><td><code>the block size</code></td><td>How much to round off: block steps, small notches and corners smaller than this go (scene units). Defaults to about the size of one block for a voxel blockout.</td></tr>
 <tr><td><code>triangles</code></td><td>integer</td><td><code>240 (planes), 1500 (smooth)</code></td><td>Planes and smooth: triangle count.</td></tr>
