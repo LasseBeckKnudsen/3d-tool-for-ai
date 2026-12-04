@@ -481,7 +481,9 @@ fn humanoid_starting_bodies() {
     let sh = get("UpperArm.L").unwrap()["path"][0][2].as_f64().unwrap();
     assert!((hand["path"][0][2].as_f64().unwrap() - sh).abs() < 0.06, "arms 0 is a T-pose");
     assert!(fail(&mut s, json!({"op": "humanoid", "base": "robot"})).starts_with("E_PARAM"));
+}
 
+#[test]
 fn foliage_cards_export_to_the_engine_with_the_foliage_shader() {
     let mut s = session();
     let crown = json!([{"center": [0, 0, 2], "size": [1, 1, 0.8]}]);
