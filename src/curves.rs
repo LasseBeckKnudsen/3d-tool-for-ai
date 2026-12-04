@@ -213,7 +213,7 @@ pub fn op_sweep(s: &mut Session, a: &Args) -> R {
     };
     let spans = if closed { ctl.len() } else { ctl.len() - 1 };
     let changes = profs.len() > 1 || a.has("scale") || a.has("twist");
-    let auto_rings = (spans as f64 + turning / 12.0 + if changes { spans as f64 * 2.0 } else { 0.0 }).round() as usize + 1;
+    let auto_rings = (spans as f64 + turning / 20.0 + if changes { spans as f64 } else { 0.0 }).round() as usize + 1;
     let rings = a.int_or("samples", auto_rings.clamp(2, 200) as u32)?.clamp(2, 1000) as usize;
     let path = spline::resample(&dense, if closed { rings.max(3) } else { rings });
     // Arc fraction of each ring.
@@ -501,11 +501,15 @@ fn prune_rings(rs: &mut Vec<(f64, Vec<V3>)>, tol: f64) {
 pub fn op_profile_loft(s: &mut Session, a: &Args) -> R {
     let op = "profile_loft";
     let axis = a.str("axis")?.unwrap_or("x");
-    if !["x", "y"].contains(&axis) {
-        return Err(bad(op, "axis is \"x\" (length along x, the default) or \"y\""));
+    if !["x", "y", "z"].contains(&axis) {
+        return Err(bad(op, "axis is \"x\" (length along x, the default), \"y\" or \"z\" (standing up)"));
     }
+    // Standing up (axis z): `side` is the FRONT view as [x, z] and `top` the SIDE view as [y, z];
+    // both are turned to (along = z, value) here.
+    let upright = axis == "z";
+    let swap = |p: Vec<V3>| -> Vec<V3> { if upright { p.into_iter().map(|q| V3::new(q.y, q.x, 0.0)).collect() } else { p } };
     let side_v = a.get("side").ok_or_else(|| bad(op, "needs 'side': the outline seen from the side as [[along, z], ...] going round the shape"))?;
-    let side_c = pts2(side_v, op, "side")?;
+    let side_c = swap(pts2(side_v, op, "side")?);
     if side_c.len() < 3 {
         return Err(bad(op, "'side' needs at least 3 points"));
     }
@@ -516,7 +520,7 @@ pub fn op_profile_loft(s: &mut Session, a: &Args) -> R {
     }
     let top = match a.get("top") {
         Some(v) => {
-            let c = pts2(v, op, "top")?;
+            let c = swap(pts2(v, op, "top")?);
             if c.len() < 3 {
                 return Err(bad(op, "'top' needs at least 3 points"));
             }
@@ -583,7 +587,11 @@ pub fn op_profile_loft(s: &mut Session, a: &Args) -> R {
             let e = if c >= 0.0 { e_of(sq_top) } else { e_of(sq_bot) };
             let up = cz + hz * c.signum() * c.abs().powf(e);
             let across = cy + hy * sn.signum() * sn.abs().powf(e);
-            ring.push(if axis == "x" { V3::new(x, across, up) } else { V3::new(across, x, up) });
+            ring.push(match axis {
+                "x" => V3::new(x, across, up),
+                "y" => V3::new(across, x, up),
+                _ => V3::new(up, across, x),
+            });
         }
         rs.push((x, ring));
     }

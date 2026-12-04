@@ -593,7 +593,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>twist</code></td><td>number | number[]</td><td><code>0</code></td><td>Degrees of roll over the whole path, or a list of angles along it.</td></tr>
 <tr><td><code>up</code></td><td>vec3</td><td><code>[0,0,1]</code></td><td>Which way the profile's v points at the start of the path (kept without twisting after that).</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>by profile</code></td><td>Points around the section.</td></tr>
-<tr><td><code>samples</code></td><td>integer</td><td><code>auto</code></td><td>Rings along the whole path; by default more where it bends, scales or twists.</td></tr>
+<tr><td><code>samples</code></td><td>integer</td><td><code>auto</code></td><td>Rings along the whole path; by default one per path point plus one per 20 degrees of bend (more where it scales or twists). A sweep costs about 2 x rings x segments triangles: thin trim wants 4 to 8 segments and few rings.</td></tr>
 <tr><td><code>path_corners</code></td><td>true | integer[]</td><td><code>none</code></td><td>Path point indices where the path turns sharply instead of curving (a frame corner, a bent pipe joint).</td></tr>
 <tr><td><code>closed</code></td><td>boolean</td><td><code>false</code></td><td>Join the path's end to its start: rings, frames, hoops, wreaths.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends.</td></tr>
@@ -617,7 +617,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>square</code></td><td>number | [top,bottom]</td><td><code>[0.3,0.6]</code></td><td>Cross-section shape from 0 (round) to 1 (boxy); a pair sets the upper and lower half separately (a car: [0.45, 0.85]).</td></tr>
 <tr><td><code>side_corners</code></td><td>true | integer[]</td><td><code>none</code></td><td>Indices of side outline points that stay sharp (the bumper's corner, the windscreen's foot).</td></tr>
 <tr><td><code>top_corners</code></td><td>true | integer[]</td><td><code>none</code></td><td>Indices of top outline points that stay sharp.</td></tr>
-<tr><td><code>axis</code></td><td>x | y</td><td><code>x</code></td><td>The direction of the length.</td></tr>
+<tr><td><code>axis</code></td><td>x | y | z</td><td><code>x</code></td><td>The direction of the length. &quot;z&quot; stands the body up (a torso, a beard, a bottle, a tower): then `side` is the FRONT outline as [x, z] points and `top` the SIDE outline as [y, z] points, and `square` [top, bottom] means [right half, left half].</td></tr>
 <tr><td><code>rings</code></td><td>integer</td><td><code>18</code></td><td>The most cross-sections along the length; they crowd where the outlines change, and rings that a straight blend of their neighbours would reproduce are left out (the result reports how many stayed). Straight stretches cost nothing.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Points round each cross-section.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends.</td></tr>

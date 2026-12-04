@@ -420,3 +420,14 @@ fn voxel_blockout_rebuilds_clean() {
     assert!(r["triangles"].as_u64().unwrap() <= 200);
     clean(&mut s, "guy3");
 }
+
+#[test]
+fn voxel_shapes_keep_position_and_upright_loft() {
+    let mut s = session();
+    let r = run(&mut s, json!({"op":"voxels","name":"v","cell":0.1,"smooth":0,"shapes":[{"box":[[1,1,1],[1.5,1.4,1.3]]}]}));
+    assert_eq!(r["result"]["bbox"], json!([[1.0,1.0,1.0],[1.5,1.4,1.3]]));
+    let r = run(&mut s, json!({"op":"profile_loft","name":"torso","axis":"z","side":[[-0.2,0.8],[0.2,0.8],[0.28,1.3],[0.1,1.5],[-0.1,1.5],[-0.28,1.3]],"top":[[-0.12,0.8],[0.12,0.8],[0.15,1.3],[0,1.5],[-0.15,1.3]]}));
+    let size = &r["result"]["size"];
+    assert!(size[2].as_f64().unwrap() > 0.65 && size[0].as_f64().unwrap() > size[1].as_f64().unwrap(), "{size}");
+    clean(&mut s, "torso");
+}

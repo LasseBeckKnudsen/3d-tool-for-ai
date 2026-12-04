@@ -1860,7 +1860,6 @@ pub fn op_voxels(s: &mut Session, a: &Args) -> R {
     }
     let smooth = a.int_or("smooth", 3)?.min(12);
     let detail = a.int_or("detail", 3)?.clamp(1, 6) as usize;
-    let origin = V3::new(-(nx as f64) * cell * 0.5, -(ny as f64) * cell * 0.5, 0.0);
     let block_of = |p: V3| -> Option<char> {
         let q = (p - origin) / cell;
         if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 {
@@ -2013,7 +2012,7 @@ pub fn op_voxels(s: &mut Session, a: &Args) -> R {
         "blocks": filled,
         "grid": [nx, ny, nz],
         "size": [r3(nx as f64 * cell), r3(ny as f64 * cell), r3(nz as f64 * cell)],
-        "note": "x runs across (left to right in every row), y front to back, z up; the base is at z = 0 and the grid is centred on x and y. Smoothing rounds every corner by about half a block: features one block thick shrink, so make thin parts two blocks thick or lower 'smooth'",
+        "note": "x runs across (left to right in every row), y front to back, z up. Layers: the base is at z = 0 and the grid is centred on x and y. Shapes alone: the blocks stay where the shapes put them. Smoothing rounds every corner by about half a block: features one block thick shrink, so make thin parts two blocks thick or lower 'smooth'",
     }))
 }
 
