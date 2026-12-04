@@ -560,8 +560,11 @@ fn image_start_and_detail_guidance() {
     // A model of untouched basic shapes is called a blockout by review and export.
     run(&mut s, json!({"op": "reset"}));
     run(&mut s, json!({"op": "repeat", "count": 8, "ops": [{"op": "box", "name": "b${i}", "size": 1, "at": ["=i*1.0", 0, 0.5]}]}));
+    // Boxes alone are a building or a crate: no note.
+    assert!(run(&mut s, json!({"op": "review"})).get("detail").is_none());
+    run(&mut s, json!({"op": "sphere", "name": "ball", "radius": 0.4, "at": [0, 0, 1.5]}));
     let r = run(&mut s, json!({"op": "review"}));
-    assert_eq!(r["detail"]["plain_primitives"], 8, "{r}");
+    assert_eq!(r["detail"]["plain_primitives"], 9, "{r}");
     let r = run(&mut s, json!({"op": "export", "path": "plain.glb"}));
     assert!(r["detail"]["do_next"].is_string());
     for i in 0..8 {
