@@ -60,8 +60,8 @@ fn add_part(s: &mut Session, a: &Args, name: &str, mut m: Mesh, color: [f32; 3],
 }
 
 fn no_anchor(a: &Args) -> Result<(), KilnError> {
-    if a.has("anchor") {
-        return Err(err("E_PARAM", format!("{}: 'anchor' is not used here; the base sits at z = 0 and 'at' moves it", a.op)));
+    if a.has("anchor") && !matches!(a.str("anchor")?, Some("bottom") | Some("origin")) {
+        return Err(err("E_PARAM", format!("{}: only anchor \"bottom\" fits here (it is what you get anyway): the base sits at z = 0 and 'at' moves it", a.op)));
     }
     Ok(())
 }
@@ -1063,14 +1063,35 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     let u = fh / 2.6;
     let fwid = a.pos("frame", 0.05 * u)?;
     let (mut trim, mut glass, mut doors, mut shut) = (Mesh::new(), Mesh::new(), Mesh::new(), Mesh::new());
-    let b = |m: &mut Mesh, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64| m.append(&box_mesh(V3::new(x0, y0, z0), V3::new(x1, y1, z1)));
+    // Faces nobody can see (backs against the wall, ends butted into the reveal or into each other) are left out
+    // unless `closed_trim` asks for closed boxes: it halves the cost of a window.
+    let closed_trim = a.bool_or("closed_trim", false)?;
+    // `skip` names the sides to leave out: d bottom, u top, f front, r +x, k back, l -x.
+    let bs = |m: &mut Mesh, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64, skip: &str| {
+        let full = box_mesh(V3::new(x0, y0, z0), V3::new(x1, y1, z1));
+        if closed_trim || skip.is_empty() {
+            m.append(&full);
+            return;
+        }
+        let base = m.positions.len() as u32;
+        for p in &full.positions {
+            m.add_vert(*p);
+        }
+        for (fi, tag) in ['d', 'u', 'f', 'r', 'k', 'l'].iter().enumerate() {
+            if !skip.contains(*tag) {
+                let f: Vec<u32> = full.face(fi).iter().map(|v| base + v).collect();
+                m.push_face(&f);
+            }
+        }
+    };
+    let b = |m: &mut Mesh, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64| bs(m, x0, x1, y0, y1, z0, z1, "");
     let proud = 0.02 * u;
     for (o, rise) in open.iter().zip(&rises) {
         let (x0, x1, z0, z1, is_door) = *o;
         let arched = *rise > fwid * 1.2;
         // Frame bars sit inside the opening and stand a little proud of the wall.
-        b(&mut trim, x0, x0 + fwid, -proud, t * 0.55, z0, z1);
-        b(&mut trim, x1 - fwid, x1, -proud, t * 0.55, z0, z1);
+        bs(&mut trim, x0, x0 + fwid, -proud, t * 0.55, z0, z1, "kldu");
+        bs(&mut trim, x1 - fwid, x1, -proud, t * 0.55, z0, z1, "krdu");
         // Where the head of the frame ends: the top bar, or the spring line of an arch.
         let head = if arched { 0.0 } else { fwid };
         if arched {
@@ -1081,9 +1102,9 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             let (y0, y1) = if is_door { (t * 0.4, t * 0.55) } else { (t * 0.42, t * 0.46) };
             fill.append(&xz_prism(&inner, y0, y1));
         } else {
-            b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z1 - fwid, z1);
+            bs(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z1 - fwid, z1, "klru");
             // Lintel over the opening.
-            b(&mut trim, x0 - 0.07 * u, x1 + 0.07 * u, -proud * 1.5, t * 0.3, z1, z1 + 0.11 * u);
+            bs(&mut trim, x0 - 0.07 * u, x1 + 0.07 * u, -proud * 1.5, t * 0.3, z1, z1 + 0.11 * u, "k");
         }
         if is_door {
             b(&mut doors, x0 + fwid, x1 - fwid, t * 0.4, t * 0.55, z0, z1 - head);
@@ -1097,20 +1118,20 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
             // Step.
             b(&mut trim, x0 - 0.12 * u, x1 + 0.12 * u, -0.3 * u, 0.0, 0.0, 0.07 * u);
         } else {
-            b(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z0, z0 + fwid);
+            bs(&mut trim, x0 + fwid, x1 - fwid, -proud, t * 0.55, z0, z0 + fwid, "klrd");
             // Sill sticks out and is wider than the window.
-            b(&mut trim, x0 - 0.06 * u, x1 + 0.06 * u, -0.09 * u, t * 0.3, z0 - 0.05 * u, z0);
+            bs(&mut trim, x0 - 0.06 * u, x1 + 0.06 * u, -0.09 * u, t * 0.3, z0 - 0.05 * u, z0, "k");
             let (ix0, ix1, iz0, iz1) = (x0 + fwid, x1 - fwid, z0 + fwid, z1 - head);
             let bar = fwid * 0.45;
             for k in 1..panes.0 {
                 let x = ix0 + (ix1 - ix0) * k as f64 / panes.0 as f64;
-                b(&mut trim, x - bar * 0.5, x + bar * 0.5, t * 0.3, t * 0.5, iz0, iz1);
+                bs(&mut trim, x - bar * 0.5, x + bar * 0.5, t * 0.3, t * 0.5, iz0, iz1, "kdu");
             }
             for k in 1..panes.1 {
                 let z = iz0 + (iz1 - iz0) * k as f64 / panes.1 as f64;
-                b(&mut trim, ix0, ix1, t * 0.3, t * 0.5, z - bar * 0.5, z + bar * 0.5);
+                bs(&mut trim, ix0, ix1, t * 0.3, t * 0.5, z - bar * 0.5, z + bar * 0.5, "klr");
             }
-            b(&mut glass, ix0, ix1, t * 0.42, t * 0.46, iz0, iz1);
+            bs(&mut glass, ix0, ix1, t * 0.42, t * 0.46, iz0, iz1, "kdulr");
             if shutters {
                 let sw = (x1 - x0) * 0.5;
                 b(&mut shut, x0 - sw - 0.01 * u, x0 - 0.01 * u, -0.035 * u, 0.0, z0, z1);
@@ -1123,7 +1144,13 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
     let mut parts = vec![made.clone()];
     let trim_color = a.color("trim_color")?.unwrap_or([0.36, 0.25, 0.17]);
     if !trim.positions.is_empty() {
-        parts.push(add_part(s, a, &format!("{name}_trim"), trim, trim_color, None)?);
+        let tn = add_part(s, a, &format!("{name}_trim"), trim, trim_color, None)?;
+        if !closed_trim {
+            if let Some(i) = s.scene.index(&tn) {
+                s.scene.objects[i].1.mat.double_sided = true;
+            }
+        }
+        parts.push(tn);
     }
     if !glass.positions.is_empty() {
         let lit = a.bool_or("lit", false)?;
@@ -1131,6 +1158,9 @@ pub fn op_facade(s: &mut Session, a: &Args) -> R {
         let gn = add_part(s, a, &format!("{name}_glass"), glass, gc, None)?;
         if let Some(i) = s.scene.index(&gn) {
             let m = &mut s.scene.objects[i].1.mat;
+            if !closed_trim {
+                m.double_sided = true;
+            }
             if lit {
                 m.emission = gc;
                 m.emission_strength = 2.0;

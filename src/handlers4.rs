@@ -550,6 +550,23 @@ pub fn op_loft(s: &mut Session, a: &Args) -> R {
         if loops.len() < 2 || loops[0].len() < 3 || loops.iter().any(|l| l.len() != loops[0].len()) {
             return Err(bad());
         }
+        // `smooth` adds rings between the given ones on a curve through them (Catmull-Rom, point by point).
+        let smooth = a.int_or("smooth", 0)?.clamp(0, 12) as usize;
+        if smooth > 0 {
+            let n = loops.len();
+            let mut all = vec![];
+            for i in 0..n - 1 {
+                all.push(loops[i].clone());
+                let (p0, p1, p2, p3) = (&loops[i.saturating_sub(1)], &loops[i], &loops[i + 1], &loops[(i + 2).min(n - 1)]);
+                for k in 1..=smooth {
+                    let t = k as f64 / (smooth + 1) as f64;
+                    let (t2, t3) = (t * t, t * t * t);
+                    all.push((0..p1.len()).map(|j| (p1[j] * 2.0 + (p2[j] - p0[j]) * t + (p0[j] * 2.0 - p1[j] * 5.0 + p2[j] * 4.0 - p3[j]) * t2 + (p1[j] * 3.0 - p0[j] - p2[j] * 3.0 + p3[j]) * t3) * 0.5).collect());
+                }
+            }
+            all.push(loops[n - 1].clone());
+            loops = all;
+        }
     } else {
         let bad = |why: &str| err("E_PARAM", &format!("loft: {why}. Give 'sections' like [{{\"at\":0,\"size\":[0.2,0.1]}},{{\"at\":0.5,\"size\":[0.1,0.1],\"square\":0.5}}]"));
         let list = a.get("sections").and_then(|v| v.as_array()).ok_or_else(|| bad("needs 'sections' (or 'rings')"))?;

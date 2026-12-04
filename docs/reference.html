@@ -452,7 +452,7 @@ footer { padding-block: 0 2.5rem; }
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;roof&quot;,&quot;name&quot;:&quot;roof&quot;,&quot;width&quot;:4,&quot;depth&quot;:3,&quot;type&quot;:&quot;gable&quot;,&quot;pitch&quot;:45,&quot;overhang&quot;:0.3,&quot;tiles&quot;:8,&quot;sag&quot;:0.15,&quot;sweep&quot;:0.12,&quot;at&quot;:[0,0,2.6]}</code></pre></details>
-<details class="op" data-op="facade a wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. makes name (wall), name_trim, name_glass, name_door, name_shutters. the wall's outside face is at y = 0 looking to the front (-y), base at z = 0, centred on x."><summary><code class="opname">facade</code><span class="sig">width, height, floors, bays, thickness, door, skip, siding, siding_depth, siding_color, openings, window_width, window_height, sill_height, door_width, door_height, panes, arch, door_arch, frame, shutters, between, gable, lit, trim_color, glass_color, door_color, shutter_color</span><span class="sum">A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. Makes NAME (wall), NAME_trim, NAME_glass, NAME_door, NAME_shutters. The wall's outside face is at y = 0 looking to the front (-Y), base at z = 0, centred on x.</span></summary>
+<details class="op" data-op="facade a wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. makes name (wall), name_trim, name_glass, name_door, name_shutters. the wall's outside face is at y = 0 looking to the front (-y), base at z = 0, centred on x."><summary><code class="opname">facade</code><span class="sig">width, height, floors, bays, thickness, door, skip, siding, siding_depth, siding_color, openings, window_width, window_height, sill_height, door_width, door_height, panes, arch, door_arch, frame, shutters, between, gable, lit, trim_color, glass_color, door_color, shutter_color, closed_trim</span><span class="sum">A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step. Makes NAME (wall), NAME_trim, NAME_glass, NAME_door, NAME_shutters. The wall's outside face is at y = 0 looking to the front (-Y), base at z = 0, centred on x.</span></summary>
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>width</code></td><td>number</td><td><code>4</code></td><td>Wall width.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>2.6</code></td><td>Wall height to the eaves (all floors together).</td></tr>
@@ -482,6 +482,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>glass_color</code></td><td>color</td><td><code>pale blue</code></td><td>Glass.</td></tr>
 <tr><td><code>door_color</code></td><td>color</td><td><code>wood</code></td><td>Door leaf.</td></tr>
 <tr><td><code>shutter_color</code></td><td>color</td><td><code>green</code></td><td>Shutters.</td></tr>
+<tr><td><code>closed_trim</code></td><td>boolean</td><td><code>false</code></td><td>Frames, sills, bars and glass normally leave out the faces hidden against the wall or each other (about half the triangles; the parts are open shells marked double sided). true makes every bar a closed box, for printing or booleans.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
 <pre class="code"><code>{&quot;op&quot;:&quot;facade&quot;,&quot;name&quot;:&quot;front&quot;,&quot;width&quot;:4,&quot;height&quot;:2.6,&quot;bays&quot;:3,&quot;door&quot;:1,&quot;arch&quot;:1,&quot;shutters&quot;:true}</code></pre></details>
@@ -547,7 +548,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>rings</code></td><td>[[x,y,z],...][]</td><td><code>none</code></td><td>Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order.</td></tr>
 <tr><td><code>axis</code></td><td>x | y | z</td><td><code>z</code></td><td>Direction the sections are stacked along.</td></tr>
 <tr><td><code>segments</code></td><td>integer</td><td><code>16</code></td><td>Points around each section.</td></tr>
-<tr><td><code>smooth</code></td><td>integer</td><td><code>2</code></td><td>Extra sections interpolated between each pair on a smooth curve (0 gives straight sides).</td></tr>
+<tr><td><code>smooth</code></td><td>integer</td><td><code>2 (0 with rings)</code></td><td>Extra sections interpolated between each pair on a smooth curve (0 gives straight sides). Works with `rings` too.</td></tr>
 <tr><td><code>caps</code></td><td>boolean</td><td><code>true</code></td><td>Close the two ends.</td></tr>
 </tbody></table></div>
 <p class="small">Also takes the placement parameters: name, at, rotate, anchor, color, replace.</p>
@@ -662,7 +663,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>object</code></td><td>string</td><td><span class="req">required</span></td><td>Name of the object to edit.</td></tr>
 <tr><td><code>color</code></td><td>color</td><td><span class="req">required</span></td><td>[r,g,b] in 0..1 or &quot;#rrggbb&quot;.</td></tr>
 <tr><td><code>faces</code></td><td>selection</td><td><code>none</code></td><td>Only these faces: a list of face ids or a query such as {&quot;side&quot;:&quot;+z&quot;} (faces looking up). They move into a new object.</td></tr>
-<tr><td><code>as</code></td><td>string</td><td><code>OBJECT_colored</code></td><td>Name of the new object that takes the selected faces.</td></tr>
+<tr><td><code>as</code></td><td>string</td><td><code>OBJECT_colored</code></td><td>Name of the new object that takes the selected faces (a second use gets OBJECT_colored_2).</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;color&quot;,&quot;object&quot;:&quot;base&quot;,&quot;color&quot;:&quot;#c0392b&quot;}</code></pre></details>
 <details class="op" data-op="material set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. shown in renders and written to glb."><summary><code class="opname">material</code><span class="sig">object, objects, color, emission, emission_strength, opacity, double_sided, metallic, roughness, texture, cutout, tint</span><span class="sum">Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.</span></summary>
@@ -1216,8 +1217,11 @@ footer { padding-block: 0 2.5rem; }
   {&quot;sides&quot;: 4}                           faces by vertex count
   &quot;top&quot;  or  {&quot;tag&quot;: &quot;top&quot;}              faces carrying a name. Boxes name their faces top, bottom, left, right, front, back;
                                          cylinders, cones and prisms name top, bottom, side. Names survive later edits.
-                                         After a boolean, faces made by the tool are named after it (&quot;hole&quot;, or &quot;hole.side&quot;).
-                                         &quot;hole.*&quot; matches every name with that prefix. Add your own with `name_faces`.
+                                         After a boolean, the faces the tool made carry the tool OBJECT's name: a tool
+                                         object called &quot;hole&quot; leaves faces named &quot;hole&quot; (or &quot;hole.side&quot; and so on when
+                                         the tool had named faces); a tool called &quot;cutter&quot; leaves &quot;cutter&quot;. A trailing
+                                         * matches a prefix (&quot;hole.*&quot;); a name no face has is an error that lists the
+                                         names that exist. Add your own with `name_faces`.
   {&quot;and&quot;: [q, q]}  {&quot;or&quot;: [q, q]}  {&quot;not&quot;: q}
 Keys inside one query object combine with AND, e.g. {&quot;side&quot;: &quot;+z&quot;, &quot;box&quot;: [[-1,-1,0.9],[1,1,1.1]]}.</code></pre>
 <p class="small">Check a query before editing with it: <code>{"op":"render","object":"body","highlight":"top"}</code> paints the matched faces orange. When a query matches nothing the operation fails and the error reports how many faces point each way, so the next query can be right. The <code>faces</code> operation lists matches with id, centre, normal and area.</p>

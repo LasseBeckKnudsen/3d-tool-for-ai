@@ -667,7 +667,14 @@ fn op_color(s: &mut Session, a: &Args) -> R {
         m.compact();
         let i = s.scene.index(name).ok_or_else(|| s.not_found(name))?;
         let (shade, mat) = (s.scene.objects[i].1.shade, s.scene.objects[i].1.mat.clone());
-        let new = s.add(Some(a.str("as")?.unwrap_or(&format!("{name}_colored"))), "part", part, c, a.bool_or("replace", false)?)?;
+        // The default name counts up, so colouring a second set of faces does not clash with the first.
+        let mut auto = format!("{name}_colored");
+        let mut k = 2;
+        while s.scene.index(&auto).is_some() {
+            auto = format!("{name}_colored_{k}");
+            k += 1;
+        }
+        let new = s.add(Some(a.str("as")?.unwrap_or(&auto)), "part", part, c, a.bool_or("replace", false)?)?;
         let j = s.scene.index(&new).unwrap();
         s.scene.objects[j].1.shade = shade;
         s.scene.objects[j].1.mat = mat;
@@ -1870,6 +1877,7 @@ pub static OPS: &[OpDef] = &[
         opt("glass_color", "color", "pale blue", "Glass."),
         opt("door_color", "color", "wood", "Door leaf."),
         opt("shutter_color", "color", "green", "Shutters."),
+        opt("closed_trim", "boolean", "false", "Frames, sills, bars and glass normally leave out the faces hidden against the wall or each other (about half the triangles; the parts are open shells marked double sided). true makes every bar a closed box, for printing or booleans."),
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
         opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
@@ -1923,7 +1931,7 @@ pub static OPS: &[OpDef] = &[
         opt("rings", "[[x,y,z],...][]", "none", "Instead of sections: free-form loops of 3D points, every loop with the same number of points, joined in order."),
         opt("axis", "x | y | z", "z", "Direction the sections are stacked along."),
         opt("segments", "integer", "16", "Points around each section."),
-        opt("smooth", "integer", "2", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides)."),
+        opt("smooth", "integer", "2 (0 with rings)", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides). Works with `rings` too."),
         opt("caps", "boolean", "true", "Close the two ends."),
     ], r#"{"op":"loft","name":"torso","sections":[{"at":0.8,"size":[0.16,0.1]},{"at":1.0,"size":[0.14,0.09]},{"at":1.25,"size":[0.2,0.11],"square":0.3},{"at":1.35,"size":[0.08,0.07]}]}"#),
     op!("strands", "create", h3::op_strands, creates, "Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles. Each strand starts inside the surface, is widest a third of the way along and ends in a point. Far better than spheres or cones for anything that reads as locks or blades.", [
@@ -2009,7 +2017,7 @@ pub static OPS: &[OpDef] = &[
         opt("objects", "string[]", "none", "Several objects."),
     ], r#"{"op":"delete","object":"scratch"}"#),
     op!("rename", "object", op_rename, mutates, "Rename an object.", [OBJ, req("to", "string", "New unique name.")], r#"{"op":"rename","object":"box_1","to":"base"}"#),
-    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export. With `faces`, colour only part of it: those faces become an object of their own (two-tone facets, moss on the upward faces, a painted stripe, a dark underside).", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\"."), opt("faces", "selection", "none", "Only these faces: a list of face ids or a query such as {\"side\":\"+z\"} (faces looking up). They move into a new object."), opt("as", "string", "OBJECT_colored", "Name of the new object that takes the selected faces.")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
+    op!("color", "object", op_color, mutates, "Set an object's colour for renders and export. With `faces`, colour only part of it: those faces become an object of their own (two-tone facets, moss on the upward faces, a painted stripe, a dark underside).", [OBJ, req("color", "color", "[r,g,b] in 0..1 or \"#rrggbb\"."), opt("faces", "selection", "none", "Only these faces: a list of face ids or a query such as {\"side\":\"+z\"} (faces looking up). They move into a new object."), opt("as", "string", "OBJECT_colored", "Name of the new object that takes the selected faces (a second use gets OBJECT_colored_2).")], r##"{"op":"color","object":"base","color":"#c0392b"}"##),
     op!("material", "object", h3::op_material, mutates, "Set how surfaces look beyond a flat colour: glow, see-through, two-sided, metal, roughness, or an image texture. Shown in renders and written to GLB.", [
         opt("object", "string", "none", "Object to change."),
         opt("objects", "string[]", "none", "Several objects at once."),
@@ -2379,8 +2387,11 @@ pub const SELECTION_DOC: &str = r#"Face selection has no stored state: each oper
   {"sides": 4}                           faces by vertex count
   "top"  or  {"tag": "top"}              faces carrying a name. Boxes name their faces top, bottom, left, right, front, back;
                                          cylinders, cones and prisms name top, bottom, side. Names survive later edits.
-                                         After a boolean, faces made by the tool are named after it ("hole", or "hole.side").
-                                         "hole.*" matches every name with that prefix. Add your own with `name_faces`.
+                                         After a boolean, the faces the tool made carry the tool OBJECT's name: a tool
+                                         object called "hole" leaves faces named "hole" (or "hole.side" and so on when
+                                         the tool had named faces); a tool called "cutter" leaves "cutter". A trailing
+                                         * matches a prefix ("hole.*"); a name no face has is an error that lists the
+                                         names that exist. Add your own with `name_faces`.
   {"and": [q, q]}  {"or": [q, q]}  {"not": q}
 Keys inside one query object combine with AND, e.g. {"side": "+z", "box": [[-1,-1,0.9],[1,1,1.1]]}."#;
 
