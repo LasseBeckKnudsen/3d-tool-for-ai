@@ -1659,10 +1659,101 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
 // ------------------------------------------------------------------ voxels
 
 /// A shape laid out as coarse blocks in text, then rounded into a smooth surface.
+/// A solid that fills (or carves) blocks in `voxels`.
+struct VoxShape {
+    kind: u8, // 0 box, 1 ball, 2 line
+    a: V3,
+    b: V3,
+    pts: Vec<V3>,
+    radii: Vec<f64>,
+    carve: bool,
+    ch: char,
+}
+
+impl VoxShape {
+    fn bounds(&self) -> (V3, V3) {
+        match self.kind {
+            0 => (self.a.min(self.b), self.a.max(self.b)),
+            1 => (self.a - self.b, self.a + self.b),
+            _ => {
+                let r = self.radii.iter().cloned().fold(0.0, f64::max);
+                let lo = self.pts.iter().fold(V3::splat(f64::INFINITY), |m, p| m.min(*p));
+                let hi = self.pts.iter().fold(V3::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+                (lo - V3::splat(r), hi + V3::splat(r))
+            }
+        }
+    }
+    fn contains(&self, p: V3, cell: f64) -> bool {
+        let e = cell * 1e-6;
+        match self.kind {
+            0 => {
+                let (lo, hi) = (self.a.min(self.b), self.a.max(self.b));
+                p.x >= lo.x - e && p.y >= lo.y - e && p.z >= lo.z - e && p.x <= hi.x + e && p.y <= hi.y + e && p.z <= hi.z + e
+            }
+            1 => ((p - self.a) / self.b.max(V3::splat(1e-9))).length_squared() <= 1.0 + 1e-9,
+            _ => {
+                for i in 0..self.pts.len().saturating_sub(1) {
+                    let (q0, q1) = (self.pts[i], self.pts[i + 1]);
+                    let d = q1 - q0;
+                    let t = if d.length_squared() < 1e-18 { 0.0 } else { ((p - q0).dot(d) / d.length_squared()).clamp(0.0, 1.0) };
+                    let r = self.radii[i] + (self.radii[i + 1] - self.radii[i]) * t;
+                    if (q0 + d * t - p).length() <= r + e {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
+fn parse_voxel_shapes(a: &Args) -> Result<Vec<VoxShape>, KilnError> {
+    let bad = |m: &str| err("E_PARAM", format!("voxels: {m}")).hint("'shapes' is a list like [{\"box\": [[x0,y0,z0],[x1,y1,z1]]}, {\"ball\": [x,y,z], \"radius\": 0.3}, {\"line\": [[x,y,z],[x,y,z]], \"radius\": 0.1}, {\"ball\": [x,y,z], \"radius\": [rx,ry,rz], \"carve\": true}] in scene units; \"block\": \"c\" picks the palette character");
+    let Some(list) = a.get("shapes") else { return Ok(vec![]) };
+    let list = list.as_array().ok_or_else(|| bad("'shapes' must be a list"))?;
+    let mut out = vec![];
+    for e in list {
+        let o = e.as_object().ok_or_else(|| bad("every shape is an object"))?;
+        for k in o.keys() {
+            if !["box", "ball", "line", "radius", "radii", "carve", "block"].contains(&k.as_str()) {
+                return Err(bad(&format!("unknown shape field '{k}'")));
+            }
+        }
+        let carve = o.get("carve").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ch = o.get("block").and_then(|v| v.as_str()).and_then(|t| t.chars().next()).unwrap_or('#');
+        let v3 = |v: &Value| crate::session::parse_vec3(v);
+        let sh = if let Some(b) = o.get("box") {
+            let l = b.as_array().filter(|l| l.len() == 2).ok_or_else(|| bad("'box' is two opposite corners [[x0,y0,z0],[x1,y1,z1]]"))?;
+            VoxShape { kind: 0, a: v3(&l[0]).ok_or_else(|| bad("box corner"))?, b: v3(&l[1]).ok_or_else(|| bad("box corner"))?, pts: vec![], radii: vec![], carve, ch }
+        } else if let Some(c) = o.get("ball") {
+            let c = v3(c).ok_or_else(|| bad("'ball' is a centre [x,y,z]"))?;
+            let r = o.get("radius").and_then(|r| r.as_f64().map(V3::splat).or_else(|| v3(r))).ok_or_else(|| bad("a ball needs 'radius': a number or [rx, ry, rz]"))?;
+            VoxShape { kind: 1, a: c, b: r, pts: vec![], radii: vec![], carve, ch }
+        } else if let Some(l) = o.get("line") {
+            let pts: Vec<V3> = l.as_array().and_then(|l| l.iter().map(|p| v3(p)).collect()).filter(|p: &Vec<V3>| p.len() >= 2).ok_or_else(|| bad("'line' is 2 or more points [[x,y,z], ...]"))?;
+            let radii: Vec<f64> = match (o.get("radii"), o.get("radius")) {
+                (Some(r), _) => r.as_array().and_then(|l| l.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()).filter(|l| l.len() == pts.len()).ok_or_else(|| bad("'radii' needs one number per line point"))?,
+                (None, Some(r)) => vec![r.as_f64().ok_or_else(|| bad("'radius' is a number"))?; pts.len()],
+                _ => return Err(bad("a line needs 'radius' or 'radii'")),
+            };
+            VoxShape { kind: 2, a: V3::ZERO, b: V3::ZERO, pts, radii, carve, ch }
+        } else {
+            return Err(bad("every shape has 'box', 'ball' or 'line'"));
+        };
+        out.push(sh);
+    }
+    Ok(out)
+}
+
 pub fn op_voxels(s: &mut Session, a: &Args) -> R {
     no_anchor(a)?;
     let bad = |m: &str| err("E_PARAM", format!("voxels: {m}")).hint("'layers' is a list of layers, each a list of equally long strings; '.' or ' ' is empty, any other character is a filled block. With view \"top\" (default) layers go from the ground up and each is a plan seen from above with the BACK row first. With view \"front\" layers go from front to back and each is a picture seen from the front with the TOP row first");
-    let layers = a.get("layers").and_then(|v| v.as_array()).ok_or_else(|| bad("needs 'layers'"))?;
+    let empty = vec![];
+    let layers = match a.get("layers") {
+        Some(v) => v.as_array().ok_or_else(|| bad("'layers' must be a list"))?,
+        None if a.has("shapes") => &empty,
+        None => return Err(bad("needs 'layers' (blocks drawn as text) or 'shapes' (boxes, balls and lines filled with blocks)")),
+    };
     let front = match a.str("view")?.unwrap_or("top") {
         "top" => false,
         "front" => true,
@@ -1677,20 +1768,52 @@ pub fn op_voxels(s: &mut Session, a: &Args) -> R {
         }
         rows_all.push(out);
     }
-    let nl = rows_all.len();
-    let nr = rows_all.iter().map(|l| l.len()).max().unwrap_or(0);
-    let nc = rows_all.iter().flat_map(|l| l.iter().map(|r| r.len())).max().unwrap_or(0);
-    if nl == 0 || nr == 0 || nc == 0 {
-        return Err(bad("the layers are empty"));
+    let cell = a.pos("cell", 0.1)?;
+    let shapes = parse_voxel_shapes(a)?;
+    let mirror = a.bool_or("mirror", false)?;
+    let (nx, ny, nz, origin);
+    if !rows_all.is_empty() {
+        let nl = rows_all.len();
+        let nr = rows_all.iter().map(|l| l.len()).max().unwrap_or(0);
+        let nc = rows_all.iter().flat_map(|l| l.iter().map(|r| r.len())).max().unwrap_or(0);
+        if nl == 0 || nr == 0 || nc == 0 {
+            return Err(bad("the layers are empty"));
+        }
+        // Block grid in model axes: x across, y front to back, z up.
+        let d = if front { (nc, nl, nr) } else { (nc, nr, nl) };
+        nx = d.0;
+        ny = d.1;
+        nz = d.2;
+        origin = V3::new(-(nx as f64) * cell * 0.5, -(ny as f64) * cell * 0.5, 0.0);
+    } else {
+        // Shapes only: a grid around everything they add.
+        let (mut lo, mut hi) = (V3::splat(f64::INFINITY), V3::splat(f64::NEG_INFINITY));
+        for sh in shapes.iter().filter(|s| !s.carve) {
+            let (l, h) = sh.bounds();
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        if !lo.is_finite() {
+            return Err(bad("no shape adds blocks (every one carves)"));
+        }
+        if mirror {
+            let m = lo.x.abs().max(hi.x.abs());
+            lo.x = -m;
+            hi.x = m;
+        }
+        let lo = (lo / cell).floor() * cell;
+        let hi = (hi / cell).ceil() * cell;
+        let d = ((hi - lo) / cell).round();
+        nx = (d.x as usize).max(1);
+        ny = (d.y as usize).max(1);
+        nz = (d.z as usize).max(1);
+        origin = lo;
     }
-    if nl * nr * nc > 200_000 {
-        return Err(bad("more than 200000 blocks; this is for coarse layouts (up to about 48 a side)"));
+    if nx * ny * nz > 400_000 {
+        return Err(bad(&format!("{nx} x {ny} x {nz} blocks is more than 400000; use a larger 'cell' (this is for coarse block-outs, up to about 70 a side)")));
     }
-    // Block grid in model axes: x across, y front to back, z up.
-    let (nx, ny, nz) = if front { (nc, nl, nr) } else { (nc, nr, nl) };
     let mut vox = vec![' '; nx * ny * nz];
     let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
-    let mut filled = 0usize;
     for (li, l) in rows_all.iter().enumerate() {
         for (ri, r) in l.iter().enumerate() {
             for (ci, ch) in r.iter().enumerate() {
@@ -1700,14 +1823,41 @@ pub fn op_voxels(s: &mut Session, a: &Args) -> R {
                 // Top view: first row is the back. Front view: first row is the top, first layer the front.
                 let (x, y, z) = if front { (ci, li, nz - 1 - ri) } else { (ci, ny - 1 - ri, li) };
                 vox[at(x, y, z)] = *ch;
-                filled += 1;
             }
         }
     }
+    // Shapes fill (or carve) every block whose centre they contain, in order.
+    for sh in &shapes {
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let c = origin + (V3::new(x as f64, y as f64, z as f64) + V3::splat(0.5)) * cell;
+                    if sh.contains(c, cell) {
+                        vox[at(x, y, z)] = if sh.carve { ' ' } else { sh.ch };
+                    }
+                }
+            }
+        }
+    }
+    if mirror {
+        // Left half copies the right half (+x), so the blockout is symmetric about x = 0.
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx / 2 {
+                    let (l, r) = (at(x, y, z), at(nx - 1 - x, y, z));
+                    if vox[r] != ' ' || vox[l] == ' ' {
+                        vox[l] = vox[r];
+                    } else {
+                        vox[r] = vox[l];
+                    }
+                }
+            }
+        }
+    }
+    let filled = vox.iter().filter(|c| **c != ' ').count();
     if filled == 0 {
         return Err(bad("no block is filled"));
     }
-    let cell = a.pos("cell", 0.1)?;
     let smooth = a.int_or("smooth", 3)?.min(12);
     let detail = a.int_or("detail", 3)?.clamp(1, 6) as usize;
     let origin = V3::new(-(nx as f64) * cell * 0.5, -(ny as f64) * cell * 0.5, 0.0);

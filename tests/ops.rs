@@ -372,3 +372,51 @@ fn reference_page_is_current() {
     }
     assert_eq!(src.matches("code: \"").count(), kiln::reference::ISSUES.len(), "an issue code is missing from the reference");
 }
+
+#[test]
+fn splines_make_clean_solids() {
+    let mut s = session();
+    run(&mut s, json!({"op":"sweep","name":"horn","path":[[0,0,0],[0.1,0,0.25],[0.3,0,0.4],[0.45,0,0.35]],"size":0.08,"scale":[1,0.7,0.35,0]}));
+    assert!(clean(&mut s, "horn") > 0.0);
+    run(&mut s, json!({"op":"sweep","name":"frame","path":[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],"closed":true,"path_corners":true,"profile":"half","size":[0.06,0.03]}));
+    assert!(clean(&mut s, "frame") > 0.0);
+    run(&mut s, json!({"op":"sweep","name":"morph","path":[[0,0,0],[0,0.1,0.3],[0,0.3,0.5]],"profiles":[{"at":0,"profile":"circle","size":0.02},{"at":1,"profile":"lens","size":[0.1,0.02]}]}));
+    assert!(clean(&mut s, "morph") > 0.0);
+    run(&mut s, json!({"op":"patch","name":"leaf","grid":[[[0,0,0],[0,0,0],[0,0,0]],[[-0.06,0.1,0.02],[0,0.1,0],[0.06,0.1,0.02]],[[0,0.28,-0.03],[0,0.28,-0.03],[0,0.28,-0.03]]],"thickness":0.006}));
+    assert!(clean(&mut s, "leaf") > 0.0);
+    let r = run(&mut s, json!({"op":"profile_loft","name":"body","side":[[-2,0.25],[-2.05,0.6],[-0.9,0.8],[-0.3,1.35],[0.9,1.35],[1.6,0.95],[2.05,0.85],[2.05,0.3],[1.6,0.2],[-1.6,0.2]],"top":[[-2.05,0],[-1.9,0.85],[1.9,0.88],[2.05,0],[1.9,-0.88],[-1.9,-0.85]],"square":[0.45,0.85]}));
+    assert!(r["rings"].as_u64().unwrap() <= 18);
+    clean(&mut s, "body");
+    let r = run(&mut s, json!({"op":"inspect","object":"body"}));
+    let size = &r["bbox"]["size"];
+    assert!(close(size[0].as_f64().unwrap(), 4.1, 0.03) && close(size[1].as_f64().unwrap(), 1.76, 0.12) && close(size[2].as_f64().unwrap(), 1.15, 0.07), "{size}");
+    run(&mut s, json!({"op":"lathe","name":"vase","profile":[[0,0],[0.3,0],[0.45,0.4],[0.2,0.9],[0.28,1.1]],"curve":true,"corners":[1]}));
+    run(&mut s, json!({"op":"prism","name":"blob","points":[[0,0],[1,0.2],[0.8,1],[-0.2,0.8]],"curve":true,"height":0.2}));
+    assert!(clean(&mut s, "blob") > 0.0);
+    assert_eq!(fail(&mut s, json!({"op":"prism","points":[[0,0],[1,0],[1,1]],"corners":[0]})), "E_PARAM");
+}
+
+#[test]
+fn voxel_blockout_rebuilds_clean() {
+    let mut s = session();
+    run(&mut s, json!({"op":"voxels","name":"b","cell":0.1,"smooth":0,"mirror":true,"shapes":[{"box":[[0,-1,0],[0.5,1,0.6]]},{"ball":[0.5,0.6,0.3],"radius":0.2,"carve":true}]}));
+    let r = run(&mut s, json!({"op":"inspect","object":"b"}));
+    let size = &r["bbox"]["size"];
+    assert!(close(size[0].as_f64().unwrap(), 1.0, 0.01), "mirrored width {size}");
+    let r = run(&mut s, json!({"op":"rebuild","object":"b","axis":"y","as":"sec"}));
+    assert_eq!(r["pieces"], 1);
+    assert!(r["triangles"].as_u64().unwrap() < 600, "{}", r["triangles"]);
+    clean(&mut s, "sec");
+    // A plain box needs only its two end rings.
+    run(&mut s, json!({"op":"voxels","name":"slab","cell":0.1,"smooth":0,"shapes":[{"box":[[-1,-0.5,0],[1,0.5,0.6]]}]}));
+    let r = run(&mut s, json!({"op":"rebuild","object":"slab","axis":"x","as":"slab2"}));
+    assert_eq!(r["pieces"], 1);
+    assert!(r["triangles"].as_u64().unwrap() < 120, "{}", r["triangles"]);
+    // Two legs under a body come out as separate pieces.
+    run(&mut s, json!({"op":"voxels","name":"guy","cell":0.05,"smooth":0,"mirror":true,"shapes":[{"line":[[0.12,0,0],[0.12,0,0.8]],"radius":0.08},{"line":[[0,0,0.8],[0,0,1.3]],"radius":0.2}]}));
+    let r = run(&mut s, json!({"op":"rebuild","object":"guy","as":"guy2"}));
+    assert_eq!(r["pieces"], 3, "{r}");
+    let r = run(&mut s, json!({"op":"rebuild","object":"guy","method":"planes","triangles":200,"as":"guy3"}));
+    assert!(r["triangles"].as_u64().unwrap() <= 200);
+    clean(&mut s, "guy3");
+}

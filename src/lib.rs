@@ -26,3 +26,5 @@ pub mod budget;
 pub mod skeleton;
 pub mod contact;
 pub mod track;
+pub mod spline;
+pub mod curves;

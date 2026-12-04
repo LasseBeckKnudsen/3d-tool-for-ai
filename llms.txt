@@ -58,8 +58,8 @@ Each is {"op": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives 
 - cone(radius?, top_radius?, height?, segments?, caps?): Cone or truncated cone along Z, centred on the origin.
 - torus(radius?, tube_radius?, segments?, tube_segments?): Ring lying in the XY plane, centred on the origin.
 - capsule(radius?, height?, segments?, rings?): Cylinder with hemispherical ends along Z, centred on the origin.
-- prism(points, height?, axis?): Extrude a 2D outline into a solid.
-- lathe(profile, segments?, axis?, angle?, caps?, closed?): Revolve a profile around an axis (Z unless `axis` says otherwise): vases, bottles, wheels, knobs, bowls, barrels.
+- prism(points, curve?, corners?, samples?, height?, axis?): Extrude a 2D outline into a solid.
+- lathe(profile, segments?, axis?, angle?, caps?, closed?, curve?, corners?, samples?): Revolve a profile around an axis (Z unless `axis` says otherwise): vases, bottles, wheels, knobs, bowls, barrels.
 - tube(path, radius?, radii?, segments?, smooth?, closed?, caps?, ribs?, rib_depth?, flat?, wide?): Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.
 - mesh(vertices, faces): Build an object from raw vertices and faces.
 - hull(points?, objects?): Convex hull of points and/or of other objects' vertices.
@@ -71,8 +71,11 @@ Each is {"op": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives 
 - facade(width?, height?, floors?, bays?, thickness?, door?, skip?, siding?, siding_depth?, siding_color?, openings?, window_width?, window_height?, sill_height?, door_width?, door_height?, panes?, arch?, door_arch?, frame?, shutters?, between?, gable?, lit?, trim_color?, glass_color?, door_color?, shutter_color?, closed_trim?): A wall with real openings, by splitting it into floors and bays (a split grammar): every bay of every floor gets a window cut right through the wall, with frame, sill, lintel, glazing bars and glass set back in the reveal; one ground-floor bay can be a door with planks, handle and step.
 - plant(leaves?, face_toward?, face_outward?, veins?, pot_rim?, leaf_at?, height?, leaf_shape?, leaf_length?, leaf_width?, leaf_thickness?, fold?, droop?, leaf_pitch?, spread?, stem_radius?, stem_segments?, leaf_segments?, pot?, pot_height?, pot_radius?, pot_segments?, stem_color?, pot_color?, seed?): A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil.
 - rock(size?, seed?, cuts?, outline?, depth?, blocks?, cracks?, points?, roughness?, sink?, moss?, moss_color?, tones?): A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground.
-- voxels(layers, view?, cell?, palette?, smooth?, detail?, max_triangles?): Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes).
+- voxels(layers?, shapes?, mirror?, view?, cell?, palette?, smooth?, detail?, max_triangles?): Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes).
 - loft(sections?, rings?, axis?, segments?, smooth?, caps?): One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round.
+- sweep(path, profile?, corners?, size?, profiles?, scale?, twist?, up?, segments?, samples?, path_corners?, closed?, caps?): Carry a cross-section along a smooth 3D spline: horns, tails, tentacles, vines, handles, rails, picture frames, car trim, sword guards, roots, cables, pipes with a square or star profile.
+- patch(grid, samples?, thickness?, closed?): A smooth curved sheet through a grid of control points, rows by columns (a Catmull-Rom surface that passes through every point): leaves, petals, wings, ears, capes, sails, flags, fins, shells, car panels and hoods, roof sheets that sag.
+- profile_loft(side, top?, width?, square?, side_corners?, top_corners?, axis?, rings?, segments?, caps?): One closed smooth body from two drawings: its outline seen from the SIDE and its outline seen from ABOVE, each a smooth spline through a few points.
 - strands(on, where?, count?, length?, width?, flat?, droop?, curl?, direction?, lean?, segments?, steps?, seed?): Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles.
 
 ### modify
@@ -130,6 +133,7 @@ Each is {"op": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives 
 - name_faces(object, faces, name): Give a set of faces a name.
 - unwrap(object, method?, angle?, axis?, margin?): Create UV texture coordinates and report their quality.
 - remesh(object, resolution?, voxel_size?, smooth?): Rebuild a closed object as one even all-quad skin (voxel remesh).
+- rebuild(object?, objects?, method?, axis?, rings?, segments?, soften?, triangles?, resolution?, as?, replace?): The second half of the voxel-first workflow: take a closed blockout (cubes from `voxels` with smooth 0, a pile of boxes and spheres, a `carve` result) and rebuild it as clean game geometry that follows the blockout's volume and lines.
 - quads(object, angle?): Pair neighbouring triangles into quads where the pair is flat and well shaped.
 - optimize(object, ratio?, target_triangles?, methods?, apply?, as?, max_deviation_percent?): Try several ways of reducing triangles and measure each against the original (deviation, volume change, watertightness, issues).
 

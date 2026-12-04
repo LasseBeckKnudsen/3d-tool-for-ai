@@ -257,6 +257,8 @@ fn op_prism(s: &mut Session, a: &Args) -> R {
     if pts.len() > 1 && pts[0] == pts[pts.len() - 1] {
         pts.pop();
     }
+    let mut pts = crate::curves::curve_points2(a, pts, true)?;
+    pts.dedup();
     if pts.len() < 3 {
         return Err(err("E_PARAM", "prism: points needs at least 3 distinct [x, y] corners"));
     }
@@ -314,6 +316,15 @@ fn op_lathe(s: &mut Session, a: &Args) -> R {
     let pts = points2(a, "profile")?;
     if pts.len() < 2 {
         return Err(err("E_PARAM", "lathe: profile needs at least 2 [radius, z] points"));
+    }
+    let lathe_closed = a.bool_or("closed", false)?;
+    let mut pts = crate::curves::curve_points2(a, pts, lathe_closed)?;
+    pts.dedup();
+    if a.bool_or("curve", false)? {
+        // A curve can swing a hair past the axis between two points on it.
+        for p in &mut pts {
+            p.0 = p.0.max(0.0);
+        }
     }
     if pts.iter().any(|p| p.0 < 0.0) {
         return Err(err("E_PARAM", "lathe: profile radii must not be negative"));
@@ -1830,6 +1841,9 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"capsule","radius":0.2,"height":1}"#),
     op!("prism", "create", op_prism, creates, "Extrude a 2D outline into a solid. By default the outline lies in the XY plane and rises along Z. With \"axis\": \"y\" the points are [x, z] (a FRONT view: gable walls, arches, facades) and the solid is centred on y=0, half of `height` to each side; with \"axis\": \"x\" the points are [y, z] (a SIDE view: a car body's profile, a boot) and it is centred on x=0 the same way. The easiest way to make profile shapes.", [
         req("points", "[[x,y],...]", "Corners of the outline in order. Either winding works. Concave outlines are fine; self-crossing ones are rejected."),
+        opt("curve", "boolean", "false", "Treat the points as control points of a smooth closed spline that passes through every one of them (centripetal Catmull-Rom), instead of straight edges: a leaf, a guitar body, a cartoon cloud, a rifle stock, a logo. Few points give a smooth outline."),
+        opt("corners", "true | integer[]", "none", "With curve: indices of points that stay sharp corners (counted from 0), e.g. [0, 5] for the two tips of a leaf, or true for all."),
+        opt("samples", "integer", "4", "With curve: outline points per span between two control points (1 to 16). The side wall gets that many faces per span."),
         opt("height", "number", "1", "Extrusion length along the axis. 0 makes a flat two-sided card of the outline: a petal or leaf for 1 to 4 triangles instead of 12 to 20."),
         opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
@@ -1840,6 +1854,9 @@ pub static OPS: &[OpDef] = &[
         opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces: the sweep starts at +X and turns counter-clockwise seen from above (toward +Y), so 270 leaves the gap in the +X / -Y quarter."),
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
         opt("closed", "boolean", "false", "Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis."),
+        opt("curve", "boolean", "false", "Treat the profile points as control points of a smooth spline through every one of them (centripetal Catmull-Rom): a vase, bottle, mushroom cap or chess piece from 5 to 8 points instead of 20. The ends stay where they are."),
+        opt("corners", "true | integer[]", "none", "With curve: indices of profile points that stay sharp (a rim, a foot, a lip), counted from 0."),
+        opt("samples", "integer", "4", "With curve: profile points per span between two control points (1 to 16)."),
     ], r#"{"op":"lathe","name":"vase","profile":[[0,0],[0.5,0],[0.7,0.8],[0.3,1.6],[0.4,1.8]],"segments":48}"#),
     op!("tube", "create", op_tube, creates, "Tube that follows a path of 3D points, round or flattened: pipes, handles, cables, limbs, hair locks, straps.", [
         req("path", "[[x,y,z],...]", "Centre line points."),
@@ -2042,8 +2059,10 @@ pub static OPS: &[OpDef] = &[
         opt("moss_color", "color", "green", "Colour of the moss."),
         opt("tones", "boolean", "true", "Colour variation at no triangle cost: the stone stays ONE closed object and gets a small tone map texture, so every plane has its own grey, the stone darkens toward the ground, crack insides are dark and moss creeps over the upward corners in patches. false gives plain flat colours, with moss and cracks as the separate objects NAME_moss and NAME_cracks."),
     ], r#"{"op":"rock","name":"boulder","size":[1.4,1.1,0.9],"seed":3,"moss":0.5}"#),
-    op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.", [
-        req("layers", "string[][]", "Layers of rows of characters. '.' or space is empty, anything else a filled block. View \"top\": layers from the ground up, each a plan from above with the back row first. View \"front\": layers from front to back, each a picture from the front with the top row first."),
+    op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props, car bodies. Each character in a row is one block; different characters can have different colours. VOXEL-FIRST: block the volume and silhouette with \"smooth\": 0 (plain cubes), look at it, fix it, then `rebuild` it into clean game geometry that follows the blocks' lines.", [
+        opt("layers", "string[][]", "none", "Layers of rows of characters. '.' or space is empty, anything else a filled block. View \"top\": layers from the ground up, each a plan from above with the back row first. View \"front\": layers from front to back, each a picture from the front with the top row first."),
+        opt("shapes", "object[]", "none", "Instead of (or on top of) layers: fill blocks with solids in scene units, in order: {\"box\": [[x0,y0,z0],[x1,y1,z1]]}, {\"ball\": [x,y,z], \"radius\": r or [rx,ry,rz]}, {\"line\": [[x,y,z], ...], \"radius\": r or \"radii\": [...]} (a capsule chain: limbs, necks, tails, branches). Add \"carve\": true to empty the blocks instead (wheel arches, windows, a mouth), \"block\": \"c\" to fill with palette character c. Faster than typing layers for anything over about 12 blocks a side."),
+        opt("mirror", "boolean", "false", "Make the blocks symmetric about x = 0 (the +x half is copied to -x): build one side of a character, car or creature."),
         opt("view", "top | front", "top", "How the layers are drawn. \"front\" is usually easier for things with a face or silhouette: draw the front elevation, repeat or vary it going back."),
         opt("cell", "number", "0.1", "Size of one block."),
         opt("palette", "object", "none", "Colour per character, e.g. {\"s\":\"#e9b48e\",\"h\":\"#7b4626\"}."),
@@ -2059,6 +2078,39 @@ pub static OPS: &[OpDef] = &[
         opt("smooth", "integer", "2 (0 with rings)", "Extra sections interpolated between each pair on a smooth curve (0 gives straight sides). Works with `rings` too."),
         opt("caps", "boolean", "true", "Close the two ends."),
     ], r#"{"op":"loft","name":"torso","sections":[{"at":0.8,"size":[0.16,0.1]},{"at":1.0,"size":[0.14,0.09]},{"at":1.25,"size":[0.2,0.11],"square":0.3},{"at":1.35,"size":[0.08,0.07]}]}"#),
+    op!("sweep", "create", crate::curves::op_sweep, creates, "Carry a cross-section along a smooth 3D spline: horns, tails, tentacles, vines, handles, rails, picture frames, car trim, sword guards, roots, cables, pipes with a square or star profile. The path passes through its points (centripetal Catmull-Rom); the section can be a preset or your own spline outline, can grow, shrink, flatten and twist along the way, and can morph from one profile into another (a round stem into a flat leaf, a square neck into a round head). Rings follow the curve without twisting (rotation-minimising frames), and crowd where the path bends.", [
+        req("path", "[[x,y,z],...]", "Points the centre line passes through, in order (2 or more)."),
+        opt("profile", "string | [[u,v],...]", "circle", "The cross-section: circle, rounded, square, half (round top, flat bottom), lens (two sharp sides: blades, leaves, fins), triangle, diamond, star; or your own outline as control points of a smooth closed spline in profile units, u to the right and v up when looking along the path. Start it at the top and go round to the right."),
+        opt("corners", "true | integer[]", "none", "For your own profile: indices of points that stay sharp, or true for a straight-edged polygon."),
+        opt("size", "number | [w,h]", "0.1", "Half width, or [half width, half height], of the profile (presets span -1 to 1; your own points are multiplied by it)."),
+        opt("profiles", "object[]", "none", "Instead of profile: several sections along the path, each {\"at\": 0 to 1 along the path, \"profile\": preset or points, \"size\": ..., \"corners\": ...}; the shape morphs smoothly from one to the next."),
+        opt("scale", "number[] | [w,h][]", "none", "Size multiplier along the path, spread evenly (or one per path point when the counts match): [1, 0.6, 0] tapers to a point; [[1,1],[1,0.3]] flattens. A 0 closes the end to a tip."),
+        opt("twist", "number | number[]", "0", "Degrees of roll over the whole path, or a list of angles along it."),
+        opt("up", "vec3", "[0,0,1]", "Which way the profile's v points at the start of the path (kept without twisting after that)."),
+        opt("segments", "integer", "by profile", "Points around the section."),
+        opt("samples", "integer", "auto", "Rings along the whole path; by default more where it bends, scales or twists."),
+        opt("path_corners", "true | integer[]", "none", "Path point indices where the path turns sharply instead of curving (a frame corner, a bent pipe joint)."),
+        opt("closed", "boolean", "false", "Join the path's end to its start: rings, frames, hoops, wreaths."),
+        opt("caps", "boolean", "true", "Close the two ends."),
+    ], r#"{"op":"sweep","name":"horn","path":[[0,0,0],[0.1,0,0.25],[0.3,0,0.4],[0.45,0,0.35]],"profile":"circle","size":0.08,"scale":[1,0.7,0.35,0]}"#),
+    op!("patch", "create", crate::curves::op_patch, creates, "A smooth curved sheet through a grid of control points, rows by columns (a Catmull-Rom surface that passes through every point): leaves, petals, wings, ears, capes, sails, flags, fins, shells, car panels and hoods, roof sheets that sag. Give the sheet a thickness to make it a closed solid.", [
+        req("grid", "[[x,y,z],...][]", "Rows of control points, every row the same length (2 or more rows of 2 or more). Rows run across the sheet; the surface passes through every point."),
+        opt("samples", "integer", "3", "Faces per span between control points, in both directions (1 to 16)."),
+        opt("thickness", "number", "0", "0 leaves a thin sheet seen from both sides; above 0 gives a closed solid that thick."),
+        opt("closed", "boolean", "false", "Join each row's end to its start: a sleeve, a skirt, a lampshade, a cone of petals."),
+    ], r#"{"op":"patch","name":"leaf","grid":[[[0,0,0],[0,0,0],[0,0,0]],[[-0.06,0.1,0.02],[0,0.1,0],[0.06,0.1,0.02]],[[-0.05,0.2,0.01],[0,0.2,-0.01],[0.05,0.2,0.01]],[[0,0.28,-0.03],[0,0.28,-0.03],[0,0.28,-0.03]]],"thickness":0.006}"#),
+    op!("profile_loft", "create", crate::curves::op_profile_loft, creates, "One closed smooth body from two drawings: its outline seen from the SIDE and its outline seen from ABOVE, each a smooth spline through a few points. Every cross-section is a rounded box fitted inside both outlines, so the body matches the side and top silhouettes exactly: car and truck bodies, boat hulls, fish, birds' bodies, shoes, bread, fuselages, guitar bodies, bathtubs, sofas. Far closer to a vehicle's real form than stacked boxes.", [
+        req("side", "[[along,z],...]", "Outline seen from the side, as points going round the shape: along the length (x for axis x) and height z. A car: front bumper, bonnet, windscreen, roof, rear window, boot, rear bumper, and back along the underside."),
+        opt("top", "[[along,across],...]", "none", "Outline seen from above, as points going round: along the length and across it. Give this or `width`."),
+        opt("width", "number", "none", "Constant full width, when the shape is as wide everywhere."),
+        opt("square", "number | [top,bottom]", "[0.3,0.6]", "Cross-section shape from 0 (round) to 1 (boxy); a pair sets the upper and lower half separately (a car: [0.45, 0.85])."),
+        opt("side_corners", "true | integer[]", "none", "Indices of side outline points that stay sharp (the bumper's corner, the windscreen's foot)."),
+        opt("top_corners", "true | integer[]", "none", "Indices of top outline points that stay sharp."),
+        opt("axis", "x | y", "x", "The direction of the length."),
+        opt("rings", "integer", "18", "Cross-sections along the length; they crowd where the outlines change."),
+        opt("segments", "integer", "16", "Points round each cross-section."),
+        opt("caps", "boolean", "true", "Close the two ends."),
+    ], r#"{"op":"profile_loft","name":"car_body","side":[[-2,0.25],[-2.05,0.6],[-0.9,0.8],[-0.3,1.35],[0.9,1.35],[1.6,0.95],[2.05,0.85],[2.05,0.3],[1.6,0.2],[-1.6,0.2]],"top":[[-2.05,0],[-1.9,0.85],[1.9,0.88],[2.05,0],[1.9,-0.88],[-1.9,-0.85]],"square":[0.45,0.85],"side_corners":[7,8,9,0]}"#),
     op!("strands", "create", h3::op_strands, creates, "Tapering, flattened locks that grow out of a surface and bend under gravity: hair, fur, beards, manes, grass, reeds, palm fronds, feathers, tentacles. Each strand starts inside the surface, is widest a third of the way along and ends in a point. Far better than spheres or cones for anything that reads as locks or blades.", [
         req("on", "string", "Object whose surface the strands grow from (scalp, body, ground)."),
         opt("where", "expression", "whole surface", "Rule for where roots may sit, on x y z, nx ny nz (surface normal), u v w (0..1 across the object's box). E.g. \"w > 0.45 and ny > -0.2\" for a scalp that leaves the face free, \"nz > 0.7\" for the top of the ground."),
@@ -2316,6 +2368,19 @@ pub static OPS: &[OpDef] = &[
         opt("voxel_size", "number", "none", "Voxel edge length in scene units."),
         opt("smooth", "integer", "1", "Relaxation passes along the surface."),
     ], r#"{"op":"remesh","object":"creature","resolution":64}"#),
+    op!("rebuild", "edit", crate::curves::op_rebuild, mutates, "The second half of the voxel-first workflow: take a closed blockout (cubes from `voxels` with smooth 0, a pile of boxes and spheres, a `carve` result) and rebuild it as clean game geometry that follows the blockout's volume and lines. \"sections\" cuts it into cross-section outlines along an axis, smooths their block steps away and joins them with rings of quads (clean, even topology that you set with `rings` and `segments`; rings crowd where the shape changes). \"planes\" gives a faceted low-poly shell of a chosen triangle count (rocks, stylised props, terrain), \"smooth\" an even rounded skin. Block out freely, then rebuild: the result reports how far it strays from the blockout.", [
+        opt("object", "string", "none", "The blockout. Give this or `objects`."),
+        opt("objects", "string[]", "none", "Several blockout parts rebuilt as one volume (patterns with * work)."),
+        opt("method", "sections | planes | smooth", "sections", "How to rebuild (see above)."),
+        opt("axis", "x | y | z", "auto", "Sections only: the direction the outlines are stacked along. Default: z when the shape is about as tall as it is long, otherwise its longest side. A car or a fish: x (its length); a standing figure, a vase, a tree trunk: z."),
+        opt("rings", "integer", "14", "Sections only: how many cross-sections."),
+        opt("segments", "integer", "12", "Sections only: points round each cross-section."),
+        opt("soften", "number", "the block size", "How much to round off: block steps, small notches and corners smaller than this go (scene units). Defaults to about the size of one block for a voxel blockout."),
+        opt("triangles", "integer", "240 (planes), 1500 (smooth)", "Planes and smooth: triangle count."),
+        opt("resolution", "integer", "64", "Sampling cells along the longest side (12 to 220)."),
+        opt("as", "string", "none", "Keep the blockout and put the rebuilt shape in a new object of this name (otherwise it replaces the blockout)."),
+        opt("replace", "boolean", "false", "With `as`: overwrite an existing object of that name."),
+    ], r#"{"op":"rebuild","object":"car_blocks","method":"sections","axis":"x","rings":16,"segments":14,"as":"car_body"}"#),
     op!("quads", "edit", h2::op_quads, mutates, "Pair neighbouring triangles into quads where the pair is flat and well shaped. Leftover triangles stay.", [
         OBJ, opt("angle", "number", "25", "Largest angle in degrees between two triangles that may be paired."),
     ], r#"{"op":"quads","object":"scan"}"#),

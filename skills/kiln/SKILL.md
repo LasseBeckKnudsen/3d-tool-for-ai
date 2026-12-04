@@ -30,6 +30,11 @@ triangles only where the picture clearly gets better for them.
 4. **Build in batches**: 3 to 8 operations while trying an unfamiliar tool, whole passes (10 to 40)
    once the plan is clear. A whole build can go in one file with `kiln run build.json --project m.kiln`. Use real forms (`prism`, `lathe`, `tube` with `radii`, `skin`,
    `loft`, `tree`, `facade`, `roof`), not plain boxes and spheres. Place parts with `align`.
+   Curved and organic forms: `sweep` (a section along a spline: horns, tails, vines, trim),
+   `patch` (a curved sheet through a grid of points: leaves, wings, panels), `profile_loft`
+   (a body from its side and top outlines: cars, boats, fish), `"curve": true` on `prism` and `lathe`.
+   Bulky volumes: block them out in cubes with `voxels` (`shapes`, `mirror`, `"smooth": 0`),
+   then `rebuild` into clean rings or low-poly facets.
 5. **Read every result**: `hints` (what the step broke), `warnings`, `changes` (which objects the batch
    added, changed, removed) and `stale` (an export the batch made out of date).
 6. **Look**: `{"op":"render"}` (add `"beside":"ref.jpg"` to compare with the picture). Fix the three largest
