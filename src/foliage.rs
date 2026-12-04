@@ -491,8 +491,8 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
     let lacy = ["maple", "oak", "needle", "blade", "fan", "sprig", "diamond"].contains(&spec.leaf.as_str());
     let want_core = match a.get("core") {
         Some(v) if v.is_boolean() => v.as_bool().unwrap(),
-        Some(v) if v.as_str() == Some("auto") => lacy || coverage < 1.6,
-        None => lacy || coverage < 1.6,
+        Some(v) if v.as_str() == Some("auto") => lacy || coverage < 1.3,
+        None => lacy || coverage < 1.3,
         Some(_) => return Err(err("E_PARAM", "foliage: core must be true, false or \"auto\"")),
     };
     if want_core {

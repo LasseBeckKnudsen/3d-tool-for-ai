@@ -1933,7 +1933,7 @@ pub static OPS: &[OpDef] = &[
         opt("color", "color", "green", "Leaf colour."),
         opt("color2", "color", "warmer, paler", "Second tone, on a share `mix` of the leaves (object NAME_2)."),
         opt("mix", "number", "0.3", "Share of leaves in the second tone; 0 for one tone."),
-        opt("core", "boolean | auto", "auto", "Dark mass under the leaves that hides gaps: with `on` those objects are recoloured and kept, with `crown` NAME_core is made (80 triangles a volume). auto: only for lacy leaves (maple, oak, needle, blade, fan, sprig, diamond) or a cover under 1.6 layers; otherwise the leaves close the shape and the base is left out: with `on` those objects are deleted, as the leaves hide them."),
+        opt("core", "boolean | auto", "auto", "Dark mass under the leaves that hides gaps: with `on` those objects are recoloured and kept, with `crown` NAME_core is made (80 triangles a volume). auto: only for lacy leaves (maple, oak, needle, blade, fan, sprig, diamond) or a cover under 1.3 layers; otherwise the leaves close the shape and the base is left out: with `on` those objects are deleted, as the leaves hide them."),
         opt("arrange", "shingle | random", "shingle", "shingle: evenly spaced leaves laid down the shape like scales, tips out and down, the paler tone on top (tidy game-art look). random: scattered at random depth and angle."),
         opt("lift", "number", "22", "With shingle: how far each tip lifts off the surface, degrees (flatter on top)."),
         opt("core_color", "color", "leaf colour, darker", "Colour of the core."),
