@@ -690,7 +690,7 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
         let prims = mesh.get("primitives").and_then(|p| p.as_array()).unwrap_or(&empty);
         let node_name = node.get("name").or(mesh.get("name")).and_then(|n| n.as_str()).map(String::from);
         // One object per material, so every part keeps its own colour and look.
-        let mut parts: Vec<(Option<u64>, Mesh, Vec<[f32; 2]>, bool, f64)> = Vec::new();
+        let mut parts: Vec<(Option<u64>, Mesh, Vec<[f32; 2]>, bool, f64, Vec<[f32; 3]>, bool)> = Vec::new();
         for prim in prims {
             if prim.get("mode").and_then(|m| m.as_u64()).unwrap_or(4) != 4 {
                 continue; // points, lines and strips carry no surface
@@ -701,11 +701,11 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             let slot = match parts.iter().position(|p| p.0 == mat_id) {
                 Some(i) => i,
                 None => {
-                    parts.push((mat_id, Mesh::new(), Vec::new(), true, -1.0));
+                    parts.push((mat_id, Mesh::new(), Vec::new(), true, -1.0, Vec::new(), true));
                     parts.len() - 1
                 }
             };
-            let (_, m, uvs, uv_ok, smooth_deg) = &mut parts[slot];
+            let (_, m, uvs, uv_ok, smooth_deg, vcols, vc_ok) = &mut parts[slot];
             // Stored normals say which edges are shaded smooth: where two faces share an edge and agree on the normals at its ends.
             let nrm = match prim.get("attributes").and_then(|a| a.get("NORMAL")).and_then(|p| p.as_u64()) {
                 Some(t) => Some(read(t as usize)?).filter(|t| t.len() == pos.len() && t.iter().all(|r| r.len() >= 3)),
@@ -718,6 +718,21 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             };
             if tex.is_none() {
                 *uv_ok = false;
+            }
+            // Vertex colours (COLOR_0, linear, floats or normalised integers).
+            let vcol = match prim.get("attributes").and_then(|a| a.get("COLOR_0")).and_then(|p| p.as_u64()) {
+                Some(t) => {
+                    let scale = match accessors.get(t as usize).and_then(|a| a["componentType"].as_u64()) {
+                        Some(5121) => 1.0 / 255.0,
+                        Some(5123) => 1.0 / 65535.0,
+                        _ => 1.0,
+                    };
+                    Some(read(t as usize)?).filter(|t| t.len() == pos.len() && t.iter().all(|r| r.len() >= 3)).map(|t| t.iter().map(|r| [(r[0] * scale) as f32, (r[1] * scale) as f32, (r[2] * scale) as f32]).collect::<Vec<_>>())
+                }
+                None => None,
+            };
+            if vcol.is_none() {
+                *vc_ok = false;
             }
             let base = m.num_verts() as u32;
             for p in &pos {
@@ -752,6 +767,10 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
                             edges.insert((key(pv(i)), key(pv(j))), (fnm, nv(i), nv(j)));
                         }
                     }
+                    if let Some(vc) = &vcol {
+                        let (a, b, c) = (vc[t[0] as usize], vc[t[1] as usize], vc[t[2] as usize]);
+                        vcols.push([(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0]);
+                    }
                     if let Some(tx) = &tex {
                         for &i in t {
                             let r = &tx[i as usize];
@@ -763,7 +782,7 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
             }
         }
         let many = parts.len() > 1;
-        for (pi, (mat_id, mut m, uvs, uv_ok, smooth_deg)) in parts.into_iter().enumerate() {
+        for (pi, (mat_id, mut m, uvs, uv_ok, smooth_deg, vcols, vc_ok)) in parts.into_iter().enumerate() {
             if world.determinant() < 0.0 {
                 m.flip();
             }
@@ -773,7 +792,37 @@ fn import_glb(data: &[u8]) -> Result<Vec<Imported>, String> {
                 m.uvs = uvs;
             }
             let mj = mat_id.and_then(|i| arr("materials").get(i as usize));
-            let look = mj.map(|mj| glb_look(&doc, mj, bin));
+            let mut look = mj.map(|mj| glb_look(&doc, mj, bin));
+            // Vertex colours that actually vary become a small texture, one block per triangle: kiln keeps colour
+            // per object, so this is how a vertex-painted model keeps its look. A texture in the file wins.
+            let varied = vcols.iter().any(|c| (0..3).any(|k| (c[k] - vcols[0][k]).abs() > 0.02));
+            if vc_ok && varied && vcols.len() == faces && m.num_faces() == faces && look.as_ref().map_or(true, |l| l.image.is_none()) {
+                let factor: Vec<f32> = mj.and_then(|m| m["pbrMetallicRoughness"]["baseColorFactor"].as_array()).map(|c| c.iter().map(|v| v.as_f64().unwrap_or(1.0) as f32).collect()).unwrap_or_default();
+                let side = (faces as f64).sqrt().ceil().max(1.0) as usize;
+                let px = 4usize;
+                let mut img = crate::render::Image { width: (side * px) as u32, height: (side * px) as u32, rgb: vec![0; side * px * side * px * 3] };
+                let mut fuv = Vec::with_capacity(faces * 3);
+                for (f, c) in vcols.iter().enumerate() {
+                    let (row, col) = (f / side, f % side);
+                    for y in 0..px {
+                        for x in 0..px {
+                            let o = ((row * px + y) * side * px + col * px + x) * 3;
+                            for k in 0..3 {
+                                img.rgb[o + k] = (linear_to_srgb(c[k] * factor.get(k).copied().unwrap_or(1.0)) * 255.0).round() as u8;
+                            }
+                        }
+                    }
+                    let uv = [(col as f32 + 0.5) / side as f32, 1.0 - (row as f32 + 0.5) / side as f32];
+                    fuv.extend([uv; 3]);
+                }
+                if let Ok(png) = img.to_png() {
+                    m.uvs = fuv;
+                    let mut l = look.take().unwrap_or(Look { color: [1.0; 3], mat: crate::material::Material::default(), image: None });
+                    l.color = [1.0; 3];
+                    l.image = Some((png, true));
+                    look = Some(l);
+                }
+            }
             let name = match (&node_name, many) {
                 (Some(n), true) => Some(mj.and_then(|m| m.get("name")).and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| format!("{n}_{}", pi + 1))),
                 (n, _) => n.clone(),

@@ -59,6 +59,46 @@ fn add_part(s: &mut Session, a: &Args, name: &str, mut m: Mesh, color: [f32; 3],
     Ok(n)
 }
 
+/// Tone map: a small texture whose u runs from dark to light and whose v runs from colour `ca` to colour `cb`
+/// with a fairly crisp border. Corners carry (tone, mix) as UVs, so one closed object gets shading gradients
+/// and patches of a second colour without a single extra triangle. Works in any engine: it is a plain texture.
+fn tone_map(s: &mut Session, name: &str, ca: [f32; 3], cb: [f32; 3]) -> bool {
+    let Some(ix) = s.scene.index(name) else { return false };
+    let n = 32usize;
+    let mut img = crate::render::Image { width: n as u32, height: n as u32, rgb: vec![0; n * n * 3] };
+    for y in 0..n {
+        // Image rows run top to bottom, v runs bottom to top.
+        let v = 1.0 - (y as f32 + 0.5) / n as f32;
+        let k = ((v - 0.4) / 0.2).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        for x in 0..n {
+            let mult = tone_mult((x as f32 + 0.5) / n as f32);
+            for c in 0..3 {
+                img.rgb[(y * n + x) * 3 + c] = (((ca[c] * (1.0 - k) + cb[c] * k) * mult).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    let dir = s.base_dir.join("kiln_textures");
+    let file = dir.join(format!("{name}_tones.png"));
+    let Ok(png) = img.to_png() else { return false };
+    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, &png)).is_err() {
+        return false;
+    }
+    match crate::material::Texture::load(&file) {
+        Ok(t) => {
+            s.scene.objects[ix].1.mat.texture = Some(std::sync::Arc::new(t));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Brightness at tone `u`: 0 is a deep shadow (crack insides), TONE_BASE is the plain colour, 1 a highlight.
+fn tone_mult(u: f32) -> f32 {
+    0.35 + 0.85 * u
+}
+const TONE_BASE: f64 = 0.765;
+
 fn no_anchor(a: &Args) -> Result<(), KilnError> {
     if a.has("anchor") && !matches!(a.str("anchor")?, Some("bottom") | Some("origin")) {
         return Err(err("E_PARAM", format!("{}: only anchor \"bottom\" fits here (it is what you get anyway): the base sits at z = 0 and 'at' moves it", a.op)));
@@ -533,6 +573,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         // Light green above, dark below, judged over the whole crown so the tones read as light from above.
         let (zl, zh) = crowns.iter().fold((f64::MAX, f64::MIN), |m, c| (m.0.min(c.0.z - c.1.z), m.1.max(c.0.z + c.1.z)));
         let tone_z = zl + (zh - zl) * 0.42;
+        let tones = a.bool_or("tones", true)?;
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         // A dark inner mass behind them all: whatever the crown volumes leave open shows dark leaves, not sky,
         // and a crown drawn only from the front still gets depth.
@@ -547,7 +588,12 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             for p in &mut b.positions {
                 *p = V3::new(p.x * half.x, p.y * half.y, p.z * half.z) + cc;
             }
-            clump_lo.append(&b);
+            if tones {
+                b.uvs = vec![[0.3, 0.04]; b.corners.len()];
+                clump_hi.append(&b);
+            } else {
+                clump_lo.append(&b);
+            }
             clump_count += 1;
         }
         for (ci, (c, sz)) in crowns.iter().enumerate() {
@@ -560,11 +606,18 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let mut b = if sub == 0 { prim::uv_sphere(1.0, 7, 4) } else { prim::icosphere(1.0, sub) };
                 let turn = rng.range(0.0, 6.283);
                 let (cs, sn) = (turn.cos(), turn.sin());
+                if tones {
+                    // Light from above: each clump is pale on top and dark underneath, clumps high in the crown are
+                    // paler than low ones, and about a third of them take the sunlit second green.
+                    let lift = ((centre.z - zl) / (zh - zl).max(1e-9) - 0.5) * 0.22 + rng.range(-0.04, 0.04);
+                    let sunlit = if sub == 0 && rng.range(0.0, 1.0) < 0.36 { 0.96 } else { 0.04 };
+                    b.uvs = b.corners.iter().map(|&v| [(TONE_BASE - 0.02 + lift + 0.2 * b.positions[v as usize].z).clamp(0.04, 0.97) as f32, sunlit]).collect();
+                }
                 for p in &mut b.positions {
                     let q = V3::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs, p.z);
                     *p = V3::new(q.x * rad.x, q.y * rad.y, q.z * rad.z) + centre;
                 }
-                if centre.z >= tone_z { clump_hi.append(&b) } else { clump_lo.append(&b) }
+                if tones || centre.z >= tone_z { clump_hi.append(&b) } else { clump_lo.append(&b) }
                 clump_count += 1;
             };
             put(*c, *sz * 0.86, 1, &mut rng);
@@ -601,7 +654,15 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     if !clump_hi.positions.is_empty() || !clump_lo.positions.is_empty() {
         let mut names = vec![];
         if !clump_hi.positions.is_empty() {
-            names.push(add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(62.0))?);
+            let toned = clump_hi.has_uvs();
+            let cn = add_part(s, a, &format!("{name}_crown"), clump_hi, leaf_color, Some(62.0))?;
+            if toned {
+                let sun = a.color("sun_color")?.unwrap_or([(leaf_color[0] * 1.16 + 0.05).min(1.0), (leaf_color[1] * 1.07 + 0.02).min(1.0), leaf_color[2] * 0.9]);
+                if tone_map(s, &cn, leaf_color, sun) {
+                    extra["crown_tones"] = json!("one crown object with a tone map texture: pale tops, dark undersides, some clumps in a sunlit green ('sun_color'), no extra triangles. \"tones\": false gives two plain flat-coloured objects instead");
+                }
+            }
+            names.push(cn);
         }
         if !clump_lo.positions.is_empty() {
             names.push(add_part(s, a, &format!("{name}_crown_dark"), clump_lo, [leaf_color[0] * 0.72, leaf_color[1] * 0.74, leaf_color[2] * 0.72], Some(62.0))?);
@@ -2053,6 +2114,64 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         p.z -= base;
     }
     let mut m = crate::ops::merge_coplanar(&m, 0.5);
+    let tones = a.bool_or("tones", true)?;
+    let moss = a.num_or("moss", 0.0)?.clamp(0.0, 1.0);
+    let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
+    if tones {
+        // One closed stone with a tone map: every plane its own grey, paler where it looks up, darker toward the
+        // ground, crack insides near black, and moss creeping over the upward corners. No extra triangles.
+        let eps = big * 1e-5;
+        let bvs: Vec<crate::bvh::Bvh> = wedges.iter_mut().map(|w| {
+            for p in &mut w.positions {
+                p.z -= base;
+            }
+            crate::bvh::Bvh::build(w)
+        }).collect();
+        let nf = m.num_faces();
+        let mut vn = vec![V3::ZERO; m.positions.len()];
+        let mut fdark = vec![false; nf];
+        for f in 0..nf {
+            let vs: Vec<V3> = m.face(f).iter().map(|&v| m.positions[v as usize]).collect();
+            let c = vs.iter().copied().sum::<V3>() / vs.len() as f64;
+            fdark[f] = bvs.iter().any(|b| b.closest(c).map_or(false, |h| h.dist <= eps));
+            let area: f64 = (1..vs.len() - 1).map(|k| (vs[k] - vs[0]).cross(vs[k + 1] - vs[0]).length() * 0.5).sum();
+            if !fdark[f] {
+                let n = m.face_normal(f) * area;
+                for &v in m.face(f) {
+                    vn[v as usize] += n;
+                }
+            }
+        }
+        let top = m.bbox().map_or(1.0, |b| b.1.z).max(1e-9);
+        let (ph, fr) = (rng.range(0.0, 6.283), 5.5 / big.max(1e-9));
+        let noise = |p: V3| 0.5 + 0.25 * ((p.x * fr + ph).sin() * (p.y * fr * 1.3 + ph * 2.1).cos() + (p.z * fr * 1.7 + ph * 0.7).sin());
+        let thresh = 1.0 - moss * 0.75;
+        let mut uvs = Vec::with_capacity(m.corners.len());
+        for f in 0..nf {
+            let n = m.face_normal(f);
+            let plane = TONE_BASE + 0.1 * n.z + rng.range(-0.11, 0.11);
+            for &v in m.face(f) {
+                let p = m.positions[v as usize];
+                if fdark[f] {
+                    uvs.push([0.03, 0.04]);
+                    continue;
+                }
+                let h = (p.z / top / 0.3).clamp(0.0, 1.0);
+                let ground = -0.17 * (1.0 - h * h * (3.0 - 2.0 * h));
+                let up = vn[v as usize].normalize_or_zero().z;
+                let mix = if moss > 0.0 { (0.5 + (up - thresh) * 1.5 + (noise(p) - 0.5) * 0.7).clamp(0.04, 0.96) } else { 0.04 };
+                uvs.push([(plane + ground).clamp(0.08, 0.97) as f32, mix as f32]);
+            }
+        }
+        m.uvs = uvs;
+        let tris = m.num_triangles();
+        let made = add_part(s, a, &name, m, color, None)?;
+        let toned = tone_map(s, &made, color, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]));
+        let extra = json!({"triangles": tris, "one_closed_object": true, "tones": toned,
+            "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read. Colour comes from a small tone map texture: each plane its own grey, darker toward the ground, crack insides dark, moss over the upward corners. No triangles are spent on colour",
+            "next": "another `seed` gives another stone; `cuts` adds planes, `outline` takes the stone's silhouette from the picture as [x, z] points, `cracks` adds shallow V-shaped creases, `moss` 0 to 1 sets how far the moss comes down, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded. \"tones\": false gives plain flat colours with moss and cracks as separate objects."});
+        return done(s, a, &made, extra);
+    }
     // The inside of each crack becomes a dark object of its own, so a crack reads as a dark line, not a pale strip.
     let mut crack_mesh = Mesh::new();
     if !wedges.is_empty() {
@@ -2077,7 +2196,6 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         }
     }
     // Moss: the upward faces again, lifted a little, as a separate coloured layer.
-    let moss = a.num_or("moss", 0.0)?.clamp(0.0, 1.0);
     let mut moss_mesh = Mesh::new();
     if moss > 0.0 {
         // The upward faces themselves become the moss object: no second layer, no extra triangles, no flicker.
@@ -2109,7 +2227,6 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     }
     let mossy = !moss_mesh.positions.is_empty();
     let tris = m.num_triangles();
-    let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
         "next": "another `seed` gives another stone; `cuts` adds planes, `outline` takes the stone's silhouette from the picture as [x, z] points, `cracks` adds shallow V-shaped creases, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});

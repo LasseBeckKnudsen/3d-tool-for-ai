@@ -338,6 +338,28 @@ fn every_documented_example_runs() {
 }
 
 #[test]
+fn generators_colour_with_a_tone_map() {
+    let mut s = session();
+    // The rock stays one closed object and carries its colour variation as UVs into a small texture.
+    let r = run(&mut s, json!({"op": "rock", "seed": 2, "moss": 0.5, "cracks": 2}));
+    assert_eq!(r["tones"], true);
+    assert!(r.get("moss_object").is_none());
+    let l = run(&mut s, json!({"op": "scene"}));
+    let o = l["objects"].as_array().unwrap();
+    assert_eq!(o.len(), 1);
+    assert_eq!(o[0]["uvs"], true);
+    let plain = run(&mut s, json!({"op": "rock", "name": "plain", "seed": 2, "moss": 0.5, "tones": false}));
+    assert!(plain.get("moss_object").is_some());
+    // The same number of triangles either way: colour costs nothing.
+    let both = run(&mut s, json!({"op": "rock", "name": "a", "seed": 5}))["triangles"].as_u64().unwrap();
+    let flat = run(&mut s, json!({"op": "rock", "name": "b", "seed": 5, "tones": false}))["triangles"].as_u64().unwrap();
+    assert_eq!(both, flat);
+    let t = run(&mut s, json!({"op": "tree", "name": "oak", "style": "stylised", "foliage": "clumps"}));
+    assert_eq!(t["crown_objects"].as_array().unwrap().len(), 1);
+    assert!(t.get("crown_tones").is_some());
+}
+
+#[test]
 fn reference_page_is_current() {
     // docs/reference.html is the published reference. Regenerate it with:
     //   cargo run --release -- reference > docs/reference.html

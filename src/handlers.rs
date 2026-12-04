@@ -1916,7 +1916,9 @@ pub static OPS: &[OpDef] = &[
         opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
         opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
-        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass) ride on the masses and scallop the outline. Lighter green in the upper part of the whole crown, darker below. `max_triangles` limits only the wood."),
+        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
+        opt("tones", "boolean", "true", "With foliage clumps: the crown is ONE object NAME_crown with a small tone map texture: each clump pale on top and dark underneath, clumps high in the crown paler than low ones, about a third in a sunlit second green (`sun_color`). No extra triangles. false gives two flat-coloured objects, NAME_crown and NAME_crown_dark."),
+        opt("sun_color", "color", "leaf colour, warmer and paler", "With `tones`: the second green that some clumps take."),
         opt("core", "boolean", "true", "With foliage clumps and 3 or more crown volumes: one dark mass inside the whole crown (80 triangles), so gaps between the volumes show dark leaves and the crown has depth."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
         opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
@@ -2024,12 +2026,13 @@ pub static OPS: &[OpDef] = &[
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. Only for boulders that are clearly several separate masses; it has lost to the plain stone in blind comparisons, so render it beside the plain one and keep it only if it is clearly closer to the picture."),
-        opt("cracks", "integer", "0", "Cracks across the large visible faces: each a narrow, sharp V groove with a kink, cut into the stone, its inside a dark object NAME_cracks so it reads as a dark line (about 55 triangles each). 2 to 4 when the picture shows a cracked or fractured boulder."),
+        opt("cracks", "integer", "0", "Cracks across the large visible faces: each a narrow, sharp V groove with a kink, cut into the stone, its inside dark so it reads as a dark line (about 55 triangles each). 2 to 4 when the picture shows a cracked or fractured boulder."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
-        opt("moss", "number", "0", "0 to 1: the faces that look up become the object NAME_moss in a green (`moss_color`): 0.3 only the top, 0.7 well down the shoulders. No extra triangles. For moss in chosen places use `color` with `faces` instead."),
+        opt("moss", "number", "0", "0 to 1: moss in a green (`moss_color`) over the parts that look up, creeping over the edges in patches: 0.3 only the top, 0.7 well down the shoulders. No extra triangles."),
         opt("moss_color", "color", "green", "Colour of the moss."),
+        opt("tones", "boolean", "true", "Colour variation at no triangle cost: the stone stays ONE closed object and gets a small tone map texture, so every plane has its own grey, the stone darkens toward the ground, crack insides are dark and moss creeps over the upward corners in patches. false gives plain flat colours, with moss and cracks as the separate objects NAME_moss and NAME_cracks."),
     ], r#"{"op":"rock","name":"boulder","size":[1.4,1.1,0.9],"seed":3,"moss":0.5}"#),
     op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.", [
         req("layers", "string[][]", "Layers of rows of characters. '.' or space is empty, anything else a filled block. View \"top\": layers from the ground up, each a plan from above with the back row first. View \"front\": layers from front to back, each a picture from the front with the top row first."),
@@ -2439,7 +2442,7 @@ pub static OPS: &[OpDef] = &[
         opt("path", "string", "auto", "Output PNG path for the overlay."),
     ], r#"{"op":"reference","image":"vase.png","object":"vase","view":"front"}"#),
     // ---- io
-    op!("import", "io", op_import, mutates, "Load a mesh file as one or more objects. STL and glTF triangles are welded back into a connected mesh.", [
+    op!("import", "io", op_import, mutates, "Load a mesh file as one or more objects. STL and glTF triangles are welded back into a connected mesh. GLB materials and textures are kept; vertex colours become a small texture, one block per triangle.", [
         req("path", "string", "File to read: .glb, .obj, .stl or .ply."),
         opt("name", "string", "from file", "Object name (a number is appended when the file has several objects)."),
         opt("format", "string", "from extension", "glb, obj, stl or ply."),
