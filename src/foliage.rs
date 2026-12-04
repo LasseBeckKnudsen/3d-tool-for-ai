@@ -130,6 +130,8 @@ pub struct Spec {
     pub leaf: String,
     pub width: f64,
     pub size: (f64, f64),
+    /// True when `size` is a share of the nearest crown volume's radius, not a length.
+    pub relative: bool,
     pub count: Option<usize>,
     pub density: f64,
     pub depth: f64,
@@ -137,10 +139,14 @@ pub struct Spec {
     pub droop: f64,
     pub mix: f64,
     pub seed: u64,
+    /// "shingle": evenly spaced leaves laid down the surface like scales, tips out and down, lighter on top.
+    /// "random": scattered at random depth and angle.
+    pub arrange: String,
+    pub lift: f64,
 }
 
 /// Builds the two leaf meshes (main tone, second tone). Returns them with the leaf count.
-pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mesh, usize), String> {
+pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mesh, usize, f64), String> {
     let leaf = leaf_mesh(&spec.leaf, spec.width).ok_or_else(|| format!("unknown leaf '{}'. Choose one of: {}", spec.leaf, LEAVES.iter().map(|l| l.0).collect::<Vec<_>>().join(", ")))?;
     let inside_other = |p: V3, own: Option<usize>| {
         shell.iter().enumerate().any(|(k, e)| {
@@ -171,13 +177,27 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
     if total <= 0.0 {
         return Err("there is no free surface to put leaves on".into());
     }
-    let mean = 0.5 * (spec.size.0 + spec.size.1);
+    // Leaf size near a point: the nearest crown volume sets the scale when no size is given, so small
+    // clumps get small leaves and the big mass big ones.
+    let local = |p: V3| -> f64 {
+        if !spec.relative {
+            return 1.0;
+        }
+        shell
+            .iter()
+            .map(|e| {
+                let q = (p - V3::new(e[0], e[1], e[2])) / V3::new(e[3], e[4], e[5]).max(V3::splat(1e-9));
+                (q.length(), (e[3] + e[4] + e[5]) / 3.0)
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+            .map_or(1.0, |x| x.1)
+    };
+    let mean_r = if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).sum::<f64>() / shell.len().max(1) as f64 } else { 1.0 };
+    let mean = 0.5 * (spec.size.0 + spec.size.1) * mean_r;
     let per = leaf_area(&leaf).max(1e-6) * mean * mean;
-    let count = spec.count.unwrap_or_else(|| (total * spec.density * 1.25 / per).round() as usize).clamp(1, 20_000);
-    guard("foliage", count * leaf.num_faces()).map_err(|e| e.message)?;
+    let shingle = spec.arrange != "random";
     let mut rng = Rng(spec.seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(0xF011A6E));
-    let (mut a, mut b) = (Mesh::new(), Mesh::new());
-    for _ in 0..count {
+    let pick = |rng: &mut Rng| -> (V3, V3) {
         let r = rng.range(0.0, total);
         let ti = cum.partition_point(|c| *c < r).min(tris.len() - 1);
         let (p0, p1, p2) = tris[ti];
@@ -186,43 +206,120 @@ pub fn grow(spec: &Spec, shell: &[[f64; 6]], surf: &[Mesh]) -> Result<(Mesh, Mes
             u = 1.0 - u;
             v = 1.0 - v;
         }
-        let size = rng.range(spec.size.0, spec.size.1);
-        let surf_p = p0 + (p1 - p0) * u + (p2 - p0) * v;
-        let mut n = shell_normal(shell, surf_p);
+        let p = p0 + (p1 - p0) * u + (p2 - p0) * v;
+        let mut n = shell_normal(shell, p);
         if n == V3::ZERO {
             n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
         }
-        // Sink into the shape by up to `depth` leaf lengths, so the leaves fill a layer, not a skin.
-        let pos = surf_p - n * size * spec.depth * rng.next();
-        // Face mostly outward, turned by up to `tilt` degrees.
-        let t = spec.tilt.to_radians();
-        let jitter = V3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * t.sin();
-        let z = (n + jitter).normalize_or_zero();
-        let z = if z == V3::ZERO { V3::Z } else { z };
-        // The tip points along the surface in a random direction, pulled down by droop.
-        let helper = if z.z.abs() < 0.95 { V3::Z } else { V3::X };
-        let (e1, e2) = (helper.cross(z).normalize(), z.cross(helper.cross(z).normalize()));
-        let ang = rng.range(0.0, std::f64::consts::TAU);
-        let mut y = e1 * ang.cos() + e2 * ang.sin();
-        y = (y - V3::Z * spec.droop * 1.5).normalize_or_zero();
-        y = (y - z * y.dot(z)).normalize_or_zero();
-        if y == V3::ZERO {
-            y = e1;
+        (p, n)
+    };
+    // Where the leaves go. Shingle: blue-noise spacing (no two leaf centres closer than about half a
+    // leaf), so the leaves sit in an even, overlapping cover like the scales of a cone; random: plain.
+    let mut spots: Vec<(V3, V3)> = vec![];
+    if shingle {
+        // Spacing follows how much of its length a leaf covers: lacy shapes (maple, star) sit closer.
+        let fill = (leaf_area(&leaf).sqrt() * 0.72).clamp(0.25, 0.6);
+        let gap = mean * fill / spec.density.sqrt();
+        let gap_at = |p: V3| 0.5 * (spec.size.0 + spec.size.1) * local(p) * fill / spec.density.sqrt();
+        let want = spec.count.unwrap_or(usize::MAX);
+        let max_r = if spec.relative { shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).fold(0.0, f64::max) } else { 1.0 };
+        let cell = (0.5 * (spec.size.0 + spec.size.1) * max_r * fill / spec.density.sqrt()).max(gap).max(1e-9);
+        let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<V3>> = std::collections::HashMap::new();
+        let key = |p: V3| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
+        let tries = ((total / (gap * gap)) * 12.0) as usize + 200;
+        for _ in 0..tries.min(400_000) {
+            if spots.len() >= want {
+                break;
+            }
+            let (p, n) = pick(&mut rng);
+            let k = key(p);
+            let mut ok = true;
+            'near: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(l) = grid.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
+                            if l.iter().any(|q| (*q - p).length() < gap_at(p)) {
+                                ok = false;
+                                break 'near;
+                            }
+                        }
+                    }
+                }
+            }
+            if ok {
+                grid.entry(k).or_default().push(p);
+                spots.push((p, n));
+            }
         }
+    } else {
+        let count = spec.count.unwrap_or_else(|| (total * spec.density * 1.25 / per).round() as usize).clamp(1, 20_000);
+        for _ in 0..count {
+            spots.push(pick(&mut rng));
+        }
+    }
+    let count = spots.len();
+    guard("foliage", count * leaf.num_faces()).map_err(|e| e.message)?;
+    let (mut a, mut b) = (Mesh::new(), Mesh::new());
+    let mut covered = 0.0;
+    let unit = leaf_area(&leaf);
+    for (surf_p, n) in spots {
+        let size = rng.range(spec.size.0, spec.size.1) * local(surf_p);
+        let (pos, z, y, light);
+        if shingle {
+            // Tip runs down the surface (away from the top of the crown) and lifts off it by `lift`.
+            let mut t = -V3::Z - n * (-V3::Z).dot(n);
+            if t.length() < 0.25 {
+                // Near the top: radiate out from the crown's highest point.
+                let r = V3::new(n.x, n.y, 0.0);
+                t = if r.length() > 1e-3 { r } else { V3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), 0.0) };
+                t = t - n * t.dot(n);
+            }
+            let t = t.normalize_or_zero();
+            let side = n.cross(t);
+            let turn = rng.range(-spec.tilt, spec.tilt).to_radians() * 0.5;
+            let t = (t * turn.cos() + side * turn.sin()).normalize_or_zero();
+            // Flatter on top, so the crown's upper outline stays tidy.
+            let l = ((spec.lift + rng.range(-8.0, 8.0)) * (1.0 - 0.55 * n.z.max(0.0))).to_radians();
+            let yy = (t * l.cos() + n * l.sin()).normalize_or_zero();
+            let zz = (n * l.cos() - t * l.sin()).normalize_or_zero();
+            let yy = (yy - V3::Z * spec.droop * 0.3).normalize_or_zero();
+            pos = surf_p - n * size * spec.depth * 0.3 * rng.next();
+            z = zz;
+            y = (yy - zz * yy.dot(zz)).normalize_or_zero();
+            // Leaves facing the sky catch the light: the second, paler tone goes mostly on top.
+            let up = ((n.z + 0.15) / 0.9).clamp(0.0, 1.0);
+            light = rng.next() < spec.mix * 2.2 * up * up;
+        } else {
+            pos = surf_p - n * size * spec.depth * rng.next();
+            let tr = spec.tilt.to_radians();
+            let jitter = V3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * tr.sin();
+            let zz = (n + jitter).normalize_or_zero();
+            let zz = if zz == V3::ZERO { V3::Z } else { zz };
+            let helper = if zz.z.abs() < 0.95 { V3::Z } else { V3::X };
+            let (e1, e2) = (helper.cross(zz).normalize(), zz.cross(helper.cross(zz).normalize()));
+            let ang = rng.range(0.0, std::f64::consts::TAU);
+            let mut yy = e1 * ang.cos() + e2 * ang.sin();
+            yy = (yy - V3::Z * spec.droop * 1.5).normalize_or_zero();
+            yy = (yy - zz * yy.dot(zz)).normalize_or_zero();
+            z = zz;
+            y = if yy == V3::ZERO { e1 } else { yy };
+            light = rng.next() < spec.mix;
+        }
+        covered += unit * size * size;
         let x = y.cross(z);
-        // Start a third of a leaf inside, so the stem end tucks in.
-        let base = pos - y * size * 0.3;
+        // The stem end tucks under the leaf above it.
+        let base = pos - y * size * if shingle { 0.35 } else { 0.3 };
         let mut c = leaf.clone();
         for p in &mut c.positions {
             *p = base + (x * p.x + y * p.y + z * p.z) * size;
         }
-        if rng.next() < spec.mix {
+        if light {
             b.append(&c);
         } else {
             a.append(&c);
         }
     }
-    Ok((a, b, count))
+    Ok((a, b, count, covered / total))
 }
 
 fn ellipsoids(a: &Args) -> Result<Vec<[f64; 6]>, KilnError> {
@@ -265,14 +362,17 @@ pub fn set_shell(s: &mut Session, name: &str, shell: &[[f64; 6]], double_sided: 
 
 pub fn spec_from(a: &Args, mean_radius: f64) -> Result<Spec, KilnError> {
     let size = match a.get("size") {
-        None => (mean_radius * 0.38, mean_radius * 0.52),
+        None => (0.42, 0.58),
         Some(v) if v.is_number() => (v.as_f64().unwrap() * 0.85, v.as_f64().unwrap() * 1.15),
         Some(v) => v.as_array().filter(|l| l.len() == 2).and_then(|l| Some((l[0].as_f64()?, l[1].as_f64()?))).ok_or_else(|| err("E_PARAM", "foliage: 'size' must be a number or [min, max]"))?,
     };
     if size.0 <= 0.0 || size.1 < size.0 {
         return Err(err("E_PARAM", "foliage: 'size' must be positive"));
     }
+    let relative = !a.has("size");
+    let _ = mean_radius;
     Ok(Spec {
+        relative,
         leaf: a.str("leaf")?.unwrap_or("oval").to_string(),
         width: a.num_or("width", 1.0)?.clamp(0.2, 3.0),
         size,
@@ -283,6 +383,12 @@ pub fn spec_from(a: &Args, mean_radius: f64) -> Result<Spec, KilnError> {
         droop: a.num_or("droop", 0.25)?.clamp(0.0, 1.0),
         mix: a.num_or("mix", 0.3)?.clamp(0.0, 1.0),
         seed: a.int_or("seed", 1)? as u64,
+        arrange: match a.str("arrange")? {
+            None | Some("shingle") => "shingle".to_string(),
+            Some("random") => "random".to_string(),
+            Some(o) => return Err(err("E_PARAM", format!("foliage: arrange must be \"shingle\" or \"random\", got \"{o}\""))),
+        },
+        lift: a.num_or("lift", 22.0)?.clamp(0.0, 80.0),
     })
 }
 
@@ -314,7 +420,7 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
     };
     let mean = shell.iter().map(|e| (e[3] + e[4] + e[5]) / 3.0).sum::<f64>() / shell.len() as f64;
     let spec = spec_from(a, mean)?;
-    let (main, second, count) = grow(&spec, &shell, &surf).map_err(|m| err("E_PARAM", format!("foliage: {m}")).hint(format!("leaves: {}", LEAVES.iter().map(|l| l.0).collect::<Vec<_>>().join(", "))))?;
+    let (main, second, count, coverage) = grow(&spec, &shell, &surf).map_err(|m| err("E_PARAM", format!("foliage: {m}")).hint(format!("leaves: {}", LEAVES.iter().map(|l| l.0).collect::<Vec<_>>().join(", "))))?;
     let color = a.color("color")?.unwrap_or([0.33, 0.56, 0.2]);
     let replace = a.bool_or("replace", false)?;
     let name = s.add(a.str("name")?, "foliage", main, Some(color), replace)?;
@@ -327,7 +433,15 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
         objects.push(n2);
     }
     // The shape under the leaves: dark, and lit by the same shell, so gaps show shadowed leaves, not sky.
-    if a.bool_or("core", true)? {
+    // The core is only worth its triangles where the leaves leave gaps: lacy leaves, or a thin cover.
+    let lacy = ["maple", "oak", "needle", "blade", "fan", "sprig", "diamond"].contains(&spec.leaf.as_str());
+    let want_core = match a.get("core") {
+        Some(v) if v.is_boolean() => v.as_bool().unwrap(),
+        Some(v) if v.as_str() == Some("auto") => lacy || coverage < 1.6,
+        None => lacy || coverage < 1.6,
+        Some(_) => return Err(err("E_PARAM", "foliage: core must be true, false or \"auto\"")),
+    };
+    if want_core {
         let cc = a.color("core_color")?.unwrap_or([color[0] * 0.62, color[1] * 0.66, color[2] * 0.62]);
         if on.is_empty() {
             let mut m = Mesh::new();
@@ -351,6 +465,8 @@ pub fn op_foliage(s: &mut Session, a: &Args) -> R {
         "objects": objects,
         "leaves": count,
         "leaf": spec.leaf,
+        "coverage": (coverage * 100.0).round() / 100.0,
+        "core": want_core,
         "triangles": tris,
         "note": "every leaf is lit by the crown's smooth shape (its normals), so the mass shades softly while the edge stays leafy. Fewer, bigger leaves ('size', 'density') cost fewer triangles; 'leaf' picks the shape, 'color'/'color2'/'mix' the tones",
     }))
