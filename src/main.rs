@@ -79,11 +79,9 @@ START
   Soft or irregular shapes:  kiln guide organic
   Also there when they fit:  splines (sweep, patch, profile_loft) and
                              voxels blockout -> rebuild (kiln guide tools)
-  These models are for games. Decide a fair triangle budget for the asset
-  from the task and record it (kiln do '{"op":"budget"}' lists typical ranges):
-    kiln do '{"op":"budget","triangles":4000,"why":"..."}' --project m.kiln
-  Every batch then reports the total against your number. Extra triangles must show
-  clearly in the render, or they are a loss. Rules: kiln guide game_asset
+  These models are for games: triangles are a cost. There is no budget;
+  every batch reports the total and you judge from the render whether extra
+  triangles clearly improve the look. Rules: kiln guide game_asset
 
 MANY INSTANCES
   kiln has no server and no shared state: every call is its own process

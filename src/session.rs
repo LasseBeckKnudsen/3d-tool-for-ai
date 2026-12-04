@@ -50,10 +50,6 @@ pub struct Scene {
     pub objects: Vec<(String, Object)>,
     /// Acceptance checks per object name ("" for the whole scene), set with `spec`.
     pub specs: Vec<(String, Value)>,
-    /// Triangle budget for the whole model, set with `budget`.
-    pub budget: Option<u64>,
-    /// The agent's reason for that number.
-    pub budget_why: Option<String>,
 }
 
 impl Scene {
@@ -618,8 +614,9 @@ impl Session {
                 out["stale"] = json!(stale);
             }
         }
-        if let Some(t) = crate::budget::status(self) {
-            out["triangles"] = t;
+        let total: usize = self.scene.objects.iter().map(|(_, o)| o.mesh.num_triangles()).sum();
+        if total > 0 {
+            out["triangles"] = json!(total);
         }
         out
     }
@@ -657,10 +654,10 @@ impl Session {
     // ---------------------------------------------------------------- persistence
 
     pub fn to_project(&self) -> Value {
-        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc), "budget": sc.budget, "budget_why": sc.budget_why})).collect();
+        let checkpoints: Vec<Value> = self.checkpoints.iter().map(|(n, sc)| json!({"name": n, "objects": scene_json(sc), "specs": specs_json(sc)})).collect();
         json!({
             "kiln_project": 2, "units": "unitless (metres by convention)", "up_axis": "z", "log": self.log,
-            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "budget": self.scene.budget, "budget_why": self.scene.budget_why, "checkpoints": checkpoints,
+            "objects": scene_json(&self.scene), "specs": specs_json(&self.scene), "checkpoints": checkpoints,
             "outputs": crate::track::to_json(&self.outputs),
         })
     }
@@ -785,8 +782,6 @@ fn scene_from(v: &Value) -> Result<Scene, KilnError> {
             scene.specs.push((n.to_string(), sp.clone()));
         }
     }
-    scene.budget = v.get("budget").and_then(|b| b.as_u64());
-    scene.budget_why = v.get("budget_why").and_then(|b| b.as_str()).map(String::from);
     Ok(scene)
 }
 

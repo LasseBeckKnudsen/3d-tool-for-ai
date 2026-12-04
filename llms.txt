@@ -5,7 +5,7 @@
 ## The loop
 
 - Decide what the subject is and read its recipe: `kiln guide humanoid` (or creature, plant, building, nature, vehicle, environment, prop). `kiln guide tools` says which tool fits which job.
-- Set a triangle budget with a reason: {"op":"budget","triangles":4000,"why":"..."}. Extra triangles must show in the render.
+- Triangles are a cost in games. There is no budget: every batch reports the total, and extra triangles must show in the render.
 - Build in batches: `kiln do '[...ops]' --project m.kiln`. Each change returns a health summary; read `hints`, `warnings`, `changes` and `stale`.
 - Save turns: every call is a turn. End a batch of changes with its checks ({"op":"render"}, {"op":"contacts"}, {"op":"review"}) in the same call, look up several operations or guides at once (`kiln ops loft tube`, `kiln guide vehicle game_asset`, or a list as name/topic), and do not re-read the scene after a change: the result already has it.
 - Look: {"op":"render"}. Check fit between parts: {"op":"contacts"}. Critique: {"op":"review"}.
@@ -146,7 +146,6 @@ Each is {"op": name, ...}; `?` marks optional parameters. `kiln ops NAME` gives 
 - contacts(objects?, object?, near?, all?, samples?): How separate objects meet: for every pair that is close, whether the surfaces cross, touch, almost touch (with the gap) or one hides inside the other.
 - render(objects?, object?, focus?, views?, size?, wireframe?, issues?, axes?, mode?, highlight?, color_by?, section?, beside?, dimensions?, labels?, path?): Render a labelled multi-view preview PNG.
 - review(): Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks.
-- budget(triangles?, why?, kind?, fit?, clear?): Record the triangle budget you judge fair for this model, then measure against it: each object's share of the triangles next to its share of the visible surface.
 - spec(object, size?, tolerance?, watertight?, no_issues?, single_shell?, max_triangles?, min_triangles?, volume?, on_ground?, min_thickness?, has_uvs?, touching?, matches_reference?, clear?): Record what the finished object must satisfy.
 - check(object?): Evaluate every recorded spec in full and report pass or fail per check.
 - compare(object, to?, checkpoint?, samples?): Measure how far an object's surface is from another object's, or from its own earlier state at a checkpoint: deviation, volume, area and size change.

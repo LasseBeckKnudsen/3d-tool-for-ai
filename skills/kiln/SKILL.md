@@ -25,9 +25,7 @@ triangles only where the picture clearly gets better for them.
 2. **Start from the picture** when there is one. A straight front view of a character or creature:
    `{"op":"blockout","image":"ref.jpg","height":1.7}`. Anything else: write down the main parts with
    width, depth and height read off the picture (`{"op":"zoom","image":"ref.jpg","height":H}` puts a ruler on it).
-3. **Set a triangle budget with a reason**: `{"op":"budget","triangles":4000,"why":"hero prop, seen close"}`.
-   `{"op":"budget"}` lists typical ranges. Every batch then reports the total.
-4. **Build in batches**: 3 to 8 operations while trying an unfamiliar tool, whole passes (10 to 40)
+3. **Build in batches**: 3 to 8 operations while trying an unfamiliar tool, whole passes (10 to 40)
    once the plan is clear. A whole build can go in one file with `kiln run build.json --project m.kiln`. Use real forms (`prism`, `lathe`, `tube` with `radii`, `skin`,
    `loft`, `tree`, `facade`, `roof`), not plain boxes and spheres. Place parts with `align`.
    Also available, to use when they fit better (not required): curved and organic forms with `sweep` (a section along a spline: horns, tails, vines, trim),
@@ -35,13 +33,13 @@ triangles only where the picture clearly gets better for them.
    (a body from its side and top outlines: cars, boats, fish), `"curve": true` on `prism` and `lathe`.
    Bulky volumes can be blocked out in cubes with `voxels` (`shapes`, `mirror`, `"smooth": 0`),
    then `rebuild` into clean rings or low-poly facets.
-5. **Read every result**: `hints` (what the step broke), `warnings`, `changes` (which objects the batch
+4. **Read every result**: `hints` (what the step broke), `warnings`, `changes` (which objects the batch
    added, changed, removed) and `stale` (an export the batch made out of date).
-6. **Look**: `{"op":"render"}` (add `"beside":"ref.jpg"` to compare with the picture). Fix the three largest
+5. **Look**: `{"op":"render"}` (add `"beside":"ref.jpg"` to compare with the picture). Fix the three largest
    differences in shape, render again; plan two such passes.
-7. **Check how parts meet**: `{"op":"contacts"}` lists every close pair as crossing, touching, almost or
+6. **Check how parts meet**: `{"op":"contacts"}` lists every close pair as crossing, touching, almost or
    inside. A part that touches nothing and hangs just off another comes with the `transform` that closes the gap.
-8. **Finish**: `{"op":"review"}` (mesh issues, loose parts, heavy parts, plain primitives, a stale last
+7. **Finish**: `{"op":"review"}` (mesh issues, loose parts, heavy parts, plain primitives, a stale last
    picture), one last `render`, then `{"op":"export","path":"model.glb","merge":true}`.
 
 ## Saving turns and tokens

@@ -621,7 +621,7 @@ fn generators_and_vertex_rules() {
     let r = run(&mut s, json!({"op": "strands", "name": "hair", "on": "head", "where": "w > 0.5", "count": 30}));
     assert_eq!(r["strands"], 30, "{r}");
     assert!(fail(&mut s, json!({"op": "strands", "on": "head", "where": "z > 50"})) == "E_EMPTY_SELECTION");
-    // Skin: carve limbs cut, colours show without asking, triangles stay within the budget.
+    // Skin: carve limbs cut, colours show without asking, triangles stay within the cap.
     let r = run(&mut s, json!({"op": "skin", "name": "bowl", "resolution": 60, "limbs": [{"path": [[0, 0, 3]], "radii": 0.3, "color": "#884422"}, {"path": [[0, 0, 3.15]], "radii": 0.26, "carve": true}]}));
     assert!(r["result"]["size"][2].as_f64().unwrap() < 0.5, "the hollow should remove the top: {r}");
     assert!(r["result"]["triangles"].as_u64().unwrap() <= 4000, "{r}");
@@ -667,29 +667,16 @@ fn generators_and_vertex_rules() {
 }
 
 #[test]
-fn triangle_budget_reports_and_fits() {
-    let mut s = session("budget");
+fn triangles_reported_without_budget() {
+    let mut s = session("tris");
     let r = s.run_batch(&[
-        serde_json::json!({"op":"budget","triangles":1500,"why":"small prop"}),
         serde_json::json!({"op":"box","name":"body","size":[2,2,2]}),
         serde_json::json!({"op":"sphere","name":"knob","radius":0.1,"segments":64,"at":[0,0,1.1]}),
     ], true);
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(r["triangles"]["budget"], 1500);
-    assert!(r["triangles"]["over_by"].as_u64().unwrap() > 0, "{r}");
-    let c = s.exec(&serde_json::json!({"op":"budget"})).unwrap();
-    assert_eq!(c["cost"]["objects"][0]["object"], "knob");
-    assert!(c["cost"]["objects"][0]["verdict"].is_string(), "{c}");
+    assert!(r["triangles"].as_u64().unwrap() > 12, "{r}");
+    // The budget op is gone; review still names a part that is heavy for its share of the picture.
+    assert!(s.exec(&serde_json::json!({"op":"budget","triangles":1500})).is_err());
     let rev = s.exec(&serde_json::json!({"op":"review"})).unwrap();
-    assert!(rev.to_string().contains("over the budget"), "{rev}");
-    let k = s.exec(&serde_json::json!({"op":"budget","kind":"tree"})).unwrap();
-    assert!(k["reference_range"].is_string() && k["cost"]["budget"] == 1500, "{k}");
-    let f = s.exec(&serde_json::json!({"op":"budget","fit":true})).unwrap();
-    assert_eq!(f["fit"]["fits"], true, "{f}");
-    // The budget survives a save and load.
-    let p = s.to_project();
-    let mut s2 = Session::new(s.base_dir.clone());
-    s2.load_project(&p).unwrap();
-    assert_eq!(s2.scene.budget, Some(1500));
-    assert_eq!(s2.scene.budget_why.as_deref(), Some("small prop"));
+    assert!(rev.to_string().contains("of the visible surface"), "{rev}");
 }

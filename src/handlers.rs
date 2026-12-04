@@ -1733,9 +1733,6 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         v["warnings"] = json!(warnings);
         v["note"] = json!("the file was written, but these objects have problems; run `inspect` for details and fixes");
     }
-    if let Some(b) = crate::budget::status(s) {
-        v["triangle_budget"] = b;
-    }
     if let Some(d) = h3::detail_note(s) {
         v["detail"] = d;
     }
@@ -1750,12 +1747,8 @@ fn op_undo(s: &mut Session, a: &Args) -> R {
 }
 
 fn op_reset(s: &mut Session, _a: &Args) -> R {
-    // The budget is a decision about the asset, not part of the geometry: it survives a rebuild.
-    let (b, w) = (s.scene.budget, s.scene.budget_why.take());
     s.scene = Default::default();
-    s.scene.budget = b;
-    s.scene.budget_why = w;
-    Ok(json!({"op": "reset", "objects": [], "budget_kept": b}))
+    Ok(json!({"op": "reset", "objects": []}))
 }
 
 fn op_ops(_s: &mut Session, a: &Args) -> R {
@@ -1946,7 +1939,7 @@ pub static OPS: &[OpDef] = &[
         opt("sun_color", "color", "leaf colour, warmer and paler", "With `tones`: the second green that some clumps take."),
         opt("core", "boolean", "true", "With foliage clumps and 3 or more crown volumes: one dark mass inside the whole crown (80 triangles), so gaps between the volumes show dark leaves and the crown has depth."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
-        opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
+        opt("max_triangles", "integer", "3000", "Triangle cap of the fused wood."),
         opt("skin_resolution", "integer", "130", "Voxel resolution of the fused wood."),        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
         opt("spread", "number", "0.75 x height", "Crown width for the default single crown."),
         opt("crown", "object[]", "one ellipsoid", "Crown volumes the branches grow into: [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses."),
@@ -2068,7 +2061,7 @@ pub static OPS: &[OpDef] = &[
         opt("palette", "object", "none", "Colour per character, e.g. {\"s\":\"#e9b48e\",\"h\":\"#7b4626\"}."),
         opt("smooth", "integer", "3", "0 keeps the cubes; higher rounds more (about half a block at 3)."),
         opt("detail", "integer", "3", "Surface samples per block when smoothing, 1 to 6."),
-        opt("max_triangles", "integer", "2500", "Triangle budget of the smooth result."),
+        opt("max_triangles", "integer", "2500", "Triangle cap of the smooth result."),
     ], r#"{"op":"voxels","name":"mushroom","view":"front","cell":0.1,"layers":[["......",".cccc.","..ss..","..ss.."],[".cccc.","cccccc","..ss..","..ss.."],[".cccc.","cccccc","..ss..","..ss.."],["......",".cccc.","..ss..","..ss.."]]}"#),
     op!("loft", "create", h4::op_loft, creates, "One smooth surface through a stack of cross-sections: torsos, tunics, boots, car bodies, hulls, bottles that are not round. Each section sits at a position along the axis and has its own width, depth, centre and squareness, so the shape can swell, pinch, lean and go from round to boxy. Use it instead of stacking boxes and cylinders.", [
         opt("sections", "object[]", "none", "Cross-sections in order along the axis: {\"at\": position along the axis, \"size\": [half width, half depth], \"offset\": [u, v] centre shift (optional), \"square\": 0 round to 1 boxy (optional)}. For axis z the size is [x, y]; for axis y it is [x, z]; for axis x it is [y, z]."),
@@ -2145,7 +2138,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "110", "Grid cells along the longest side, 24 to 260."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("colors", "boolean", "on when limbs have colours", "Flat colours on the skin, from each limb's `color`, or with `image` (off by default there) from the picture's colour areas."),
-        opt("max_triangles", "integer", "220 per limb point, between 1200 and 6000", "Triangle budget, any number from 20 up; the skin is reduced to it. 0 keeps the full voxel density."),
+        opt("max_triangles", "integer", "220 per limb point, between 1200 and 6000", "Triangle cap, any number from 20 up; the skin is reduced to it. 0 keeps the full voxel density."),
         opt("threshold", "number", "80", "With `image`: how different from the background a pixel must be to count as the subject. High enough by default to drop a soft ground shadow; lower it for pale subjects."),
     ], r#"{"op":"skin","name":"body","limbs":[{"name":"torso","path":[[0,0,0.8],[0,0,1.3]],"radii":[0.16,0.19],"depth":0.65},{"name":"head","path":[[0,0,1.42],[0,-0.01,1.6]],"radii":[0.07,0.13]},{"name":"arm_left","path":[[-0.18,0,1.3],[-0.45,0,1.1],[-0.68,-0.03,0.95]],"radii":[0.07,0.055,0.045]}]}"#),
     op!("carve", "create", h2::op_carve, creates, "Build a solid from two or three reference images of the same object (front, right, top) by intersecting their silhouettes. Captures the overall volume to refine from.", [
@@ -2308,7 +2301,7 @@ pub static OPS: &[OpDef] = &[
         opt("resolution", "integer", "96", "Grid cells along the longest side, 16 to 260. Higher keeps finer detail and costs triangles."),
         opt("smooth", "integer", "2", "Relaxation passes on the result."),
         opt("keep_colors", "boolean", "true", "Keep each part's colour on the fused skin (stored in a small palette texture)."),
-        opt("max_triangles", "integer", "1.5 x the parts, 1200 to 6000", "Triangle budget for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density."),
+        opt("max_triangles", "integer", "1.5 x the parts, 1200 to 6000", "Triangle cap for the fused skin; it is reduced to this after fusing. 0 keeps the full voxel density."),
         opt("keep_sources", "boolean", "false", "Keep the original parts as well."),
         opt("apply", "boolean", "false", "Without it nothing changes: you get a before-and-after picture and numbers to judge whether fusing helps this model. Pass true to keep the result."),
         opt("path", "string", "<name>_fuse_preview.png", "Where the before-and-after picture goes."),
@@ -2431,13 +2424,6 @@ pub static OPS: &[OpDef] = &[
         opt("path", "string", "auto", "Output PNG path, relative to --dir (or the current folder). When omitted the picture is numbered into a `<project>_renders` folder beside the project file (`kiln_renders` without one); the result gives its path."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
     op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
-    op!("budget", "verify", crate::budget::op_budget, mutates, "Record the triangle budget you judge fair for this model, then measure against it: each object's share of the triangles next to its share of the visible surface. You choose the number from the task (what the asset is, size on screen, copies per scene, outline complexity, the brief); with no budget set it returns typical ranges as a reference. Every batch then reports the total against it. Revise it with a reason when a render justifies it. `fit` reduces the parts that are heavy for their size.", [
-        opt("triangles", "integer", "none", "Your budget for the whole model."),
-        opt("why", "string", "none", "One line on how you arrived at it. Kept with the project and shown with the cost table."),
-        opt("kind", "string", "none", "Look up the typical range for prop, plant, tree, creature, character, building, small_vehicle, vehicle or weapon. Does not set anything."),
-        opt("fit", "boolean", "false", "Reduce the objects that have more triangles than their part of the picture until the model fits: flat faces are merged first, then edges collapsed, at most two thirds off an object per pass. Objects with texture coordinates are left alone. Can be undone."),
-        opt("clear", "boolean", "false", "Remove the budget."),
-    ], r#"{"op":"budget","triangles":1500,"why":"small prop, many per scene"}"#),
     op!("spec", "verify", h2::op_spec, mutates, "Record what the finished object must satisfy. Later results for that object report which checks pass, so progress is measured instead of judged by eye.", [
         OBJ,
         opt("size", "object|vec3", "none", "Target size per axis: {\"x\": 2, \"z\": [0.9, 1.1]} or [x, y, z]. A single number allows `tolerance` either way; a [min, max] pair is a range."),
@@ -2445,7 +2431,7 @@ pub static OPS: &[OpDef] = &[
         opt("watertight", "boolean", "none", "Must be a closed mesh."),
         opt("no_issues", "boolean", "none", "Must have no errors or warnings."),
         opt("single_shell", "boolean", "none", "Must be one connected piece."),
-        opt("max_triangles", "integer", "none", "Triangle budget."),
+        opt("max_triangles", "integer", "none", "Triangle cap."),
         opt("min_triangles", "integer", "none", "Minimum triangle count."),
         opt("volume", "number|[min,max]", "none", "Target volume."),
         opt("on_ground", "boolean", "none", "Lowest point must be at z = 0."),
@@ -2682,5 +2668,5 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
-pub const START: &str = "HOW TO START\n  These models are for games: decide a fair triangle budget for the asset and record it with {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"}, then measure against it. Extra triangles must show clearly in the render, or they are a loss.\n  FIRST decide what kind of subject it is, because the start differs:\n  - A character or creature seen from the front: start with {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a base body from the picture's skeleton (editable limbs) and lists the parts with sizes. Correct its depth, then build on it.\n  - Anything else (building, vehicle, weapon, prop, toy, plant, rock) or any picture at a three-quarter angle: do NOT use blockout. Read the proportions off the picture yourself, write the main parts down with their sizes, and build them directly: side or front outlines as `prism` (axis x or y), round parts as `lathe`, the subject's generator where one fits. `segment` lists a picture's colour regions with pixel boxes if you want measurements.\n  Match the picture's STYLE: faceted low-poly stays faceted (few sides, flat shading, raw `mesh` or `hull`), a toy stays crisp and hard, a cartoon stays chunky. Soft tools (skin, fuse, strands, sculpt) are for soft subjects only.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
+pub const START: &str = "HOW TO START\n  These models are for games: triangles are a cost. There is no budget to hit: judge from the render whether extra triangles clearly improve the look, or they are a loss.\n  FIRST decide what kind of subject it is, because the start differs:\n  - A character or creature seen from the front: start with {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a base body from the picture's skeleton (editable limbs) and lists the parts with sizes. Correct its depth, then build on it.\n  - Anything else (building, vehicle, weapon, prop, toy, plant, rock) or any picture at a three-quarter angle: do NOT use blockout. Read the proportions off the picture yourself, write the main parts down with their sizes, and build them directly: side or front outlines as `prism` (axis x or y), round parts as `lathe`, the subject's generator where one fits. `segment` lists a picture's colour regions with pixel boxes if you want measurements.\n  Match the picture's STYLE: faceted low-poly stays faceted (few sides, flat shading, raw `mesh` or `hull`), a toy stays crisp and hard, a cartoon stays chunky. Soft tools (skin, fuse, strands, sculpt) are for soft subjects only.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
 pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Camera angles: azimuth 0 is that front view, and a positive azimuth moves the camera toward +X (azimuth 90 looks at the right side from +X, 180 is the back, -90 the left side); elevation raises the camera. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y (a quarter turn counter-clockwise seen from above); [90,0,0] takes +Y to +Z (the back edge lifts, the top tips toward the front); [0,90,0] takes +Z to +X (the top tips toward the right). Units are unitless (treat as metres). Angles are degrees. `export` writes GLB Y-up, as that format requires, with no action needed: keep modelling Z-up. Wherever an operation takes `objects`, a name ending in * matches every object starting that way and [\"*\"] is all objects. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";
