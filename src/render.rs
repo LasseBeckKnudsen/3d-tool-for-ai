@@ -40,7 +40,14 @@ impl View {
             View::Top => "TOP (FROM +Z)".into(),
             View::Bottom => "BOTTOM (FROM -Z)".into(),
             View::Iso => "ISO".into(),
-            View::Custom { azimuth, elevation } => format!("AZ {azimuth:.0} EL {elevation:.0}"),
+            View::Custom { azimuth, elevation } => {
+                // Say which sides the camera sees: the sign of the azimuth is the most common mix-up.
+                let az = ((azimuth % 360.0) + 540.0) % 360.0 - 180.0;
+                let fb = if az.abs() < 80.0 { "FRONT" } else if az.abs() > 100.0 { "BACK" } else { "" };
+                let lr = if az > 10.0 && az < 170.0 { "+X SIDE" } else if az < -10.0 && az > -170.0 { "-X SIDE" } else { "" };
+                let sees = [fb, lr].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" AND ");
+                format!("AZ {azimuth:.0} EL {elevation:.0}  SEES {sees}")
+            }
         }
     }
     /// (azimuth, elevation) in degrees. Azimuth 0 looks from -Y, 90 from +X.
