@@ -249,7 +249,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     };
     let step = h / a.int_or("resolution", if sty { 24 } else { 34 })?.clamp(10, 90) as f64;
     let twigs = a.int_or("twigs", if clumpy { 12 } else if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
-    let trunk_r = a.pos("trunk_radius", h * if clumpy { 0.11 } else if sty { 0.085 } else { 0.045 })?;
+    let trunk_r = a.pos("trunk_radius", h * if clumpy { 0.09 } else if sty { 0.085 } else { 0.045 })?;
     let gnarl = a.num_or("gnarl", if clumpy { 0.2 } else if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
     let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
     let seg = a.int_or("segments", 10)?.clamp(4, 24);
@@ -278,7 +278,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     }
     // Trunk: from the ground toward the middle of the crown, wandering a little.
     let centre = crowns.iter().zip(&vols).fold(V3::ZERO, |acc, (c, v)| acc + c.0 * *v) / vt;
-    let target = V3::new(centre.x * 0.6, centre.y * 0.6, trunk_h);
+    let lean = if clumpy { 0.25 } else { 0.6 };
+    let target = V3::new(centre.x * lean, centre.y * lean, trunk_h);
     let mut nodes: Vec<Node> = vec![Node { p: V3::ZERO, parent: usize::MAX, r: 0.0, kids: vec![] }];
     let tn = ((trunk_h / step).ceil() as usize).max(2);
     let (wx, wy) = (rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
@@ -503,6 +504,19 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         let (zl, zh) = crowns.iter().fold((f64::MAX, f64::MIN), |m, c| (m.0.min(c.0.z - c.1.z), m.1.max(c.0.z + c.1.z)));
         let tone_z = zl + (zh - zl) * 0.42;
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
+        // A dark inner mass behind them all: whatever the crown volumes leave open shows dark leaves, not sky,
+        // and a crown drawn only from the front still gets depth.
+        if crowns.len() >= 3 && a.bool_or("core", true)? {
+            let (lo, hi) = crowns.iter().fold((V3::splat(f64::MAX), V3::splat(f64::MIN)), |m, c| (m.0.min(c.0 - c.1), m.1.max(c.0 + c.1)));
+            let (cc, mut half) = ((lo + hi) * 0.5, (hi - lo) * 0.5 * 0.56);
+            half.y = half.y.max(half.x * 0.5);
+            let mut b = prim::icosphere(1.0, 1);
+            for p in &mut b.positions {
+                *p = V3::new(p.x * half.x, p.y * half.y, p.z * half.z) + cc;
+            }
+            clump_lo.append(&b);
+            clump_count += 1;
+        }
         for (ci, (c, sz)) in crowns.iter().enumerate() {
             // One mass per crown volume: the ellipsoid itself, a little lumpy, so the crown has no holes.
             // Smaller clumps then ride on its upper and outer surface and scallop the outline.
@@ -1394,7 +1408,9 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         let b = leaf.positions.len() as u32;
         let spine = |t: f64| tip + d * len * t - V3::Z * droop * len * t * t * 0.5;
         for k in 0..=segs {
-            let t = k as f64 / segs as f64;
+            // Stations crowd toward the two ends, where the outline turns fastest: round ends at the same triangle count.
+            let lin = k as f64 / segs as f64;
+            let t = lin * 0.35 + 0.65 * (1.0 - (std::f64::consts::PI * lin).cos()) * 0.5;
             let w = half(t) * wid * 0.5;
             let p = spine(t);
             leaf.add_vert(p + up * thick * (std::f64::consts::PI * t).sin());
@@ -1959,7 +1975,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         let t = u * ang.cos() + v * ang.sin();
         let w = n.cross(t).normalize();
         // A crack is a narrow, sharp V with a kink in it: two thin wedges meeting at a point on the face.
-        let (wid, depth) = (big * rng.range(0.022, 0.034), big * rng.range(0.05, 0.08));
+        let (wid, depth) = (big * rng.range(0.007, 0.011), big * rng.range(0.03, 0.045));
         let p = c + w * span * rng.range(-0.25, 0.25);
         let out = n * big * 0.02;
         let kink = rng.range(0.35, 0.7) * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };

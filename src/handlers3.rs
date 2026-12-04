@@ -1243,6 +1243,9 @@ pub fn detail_note(s: &Session) -> Option<Value> {
         let Some(op) = v.get("op").and_then(|o| o.as_str()) else { return };
         if op == "reset" {
             (*plain, *shaped, *sculpt) = (0, 0, 0);
+        } else if matches!(op, "facade" | "roof") {
+            // A building: boxes are its finished form, so the note would only be noise.
+            *shaped += 1000;
         } else if PLAIN.contains(&op) {
             *plain += 1;
         } else if SHAPING.contains(&op) {

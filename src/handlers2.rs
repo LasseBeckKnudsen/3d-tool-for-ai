@@ -517,6 +517,8 @@ pub fn op_variants(s: &mut Session, a: &Args) -> R {
                 if let Some(m) = &ref_match {
                     row["reference_match"] = m.clone();
                 }
+                // The whole variant's cost: every object the ops made or `objects` names, not only the first.
+                row["triangles_total"] = json!(s.scene.objects.iter().filter(|(n, _)| wanted(n)).map(|(_, o)| o.mesh.num_triangles()).sum::<usize>());
                 let first = if only.is_some() { s.scene.objects.iter().map(|(n, _)| n.clone()).find(|n| wanted(n)) } else { None };
                 if let Some(o) = first.as_ref().or(last_obj.as_ref()) {
                     row["object"] = json!(o);
