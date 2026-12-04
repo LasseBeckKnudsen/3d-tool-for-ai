@@ -417,7 +417,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>spread</code></td><td>number</td><td><code>0.75 x height</code></td><td>Crown width for the default single crown.</td></tr>
 <tr><td><code>crown</code></td><td>object[]</td><td><code>one ellipsoid</code></td><td>Crown volumes the branches grow into: [{&quot;center&quot;:[x,y,z],&quot;size&quot;:[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses.</td></tr>
 <tr><td><code>crown_from</code></td><td>string | string[]</td><td><code>none</code></td><td>Use existing objects as crown volumes (e.g. the blockout's crown masses, &quot;crown_*&quot;).</td></tr>
-<tr><td><code>trunk_height</code></td><td>number</td><td><code>to the crown's underside</code></td><td>Height where branching starts. Low for bushes and old oaks, high for pines and palms.</td></tr>
+<tr><td><code>trunk_height</code></td><td>number</td><td><code>to the crown's underside</code></td><td>Height where branching starts. Low for bushes and old oaks, high for pines and palms. With foliage clumps and two or more crown volumes the trunk forks here into one limb per crown mass that sits to a side: set it well below the crown's underside (a third to half of the way up) when the picture shows a forked trunk under the leaves.</td></tr>
 <tr><td><code>trunk_radius</code></td><td>number</td><td><code>0.045 x height</code></td><td>Radius of the trunk at the ground.</td></tr>
 <tr><td><code>twigs</code></td><td>integer</td><td><code>260</code></td><td>Density of branching: how many points in the crown the branches must reach.</td></tr>
 <tr><td><code>resolution</code></td><td>integer</td><td><code>34</code></td><td>Growth steps per tree height. Higher gives smoother, denser branches.</td></tr>

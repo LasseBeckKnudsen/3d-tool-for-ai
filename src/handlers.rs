@@ -1896,7 +1896,7 @@ pub static OPS: &[OpDef] = &[
         opt("spread", "number", "0.75 x height", "Crown width for the default single crown."),
         opt("crown", "object[]", "one ellipsoid", "Crown volumes the branches grow into: [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}]. Several give a lobed, leaning or layered crown. Take them from the reference's crown masses."),
         opt("crown_from", "string | string[]", "none", "Use existing objects as crown volumes (e.g. the blockout's crown masses, \"crown_*\")."),
-        opt("trunk_height", "number", "to the crown's underside", "Height where branching starts. Low for bushes and old oaks, high for pines and palms."),
+        opt("trunk_height", "number", "to the crown's underside", "Height where branching starts. Low for bushes and old oaks, high for pines and palms. With foliage clumps and two or more crown volumes the trunk forks here into one limb per crown mass that sits to a side: set it well below the crown's underside (a third to half of the way up) when the picture shows a forked trunk under the leaves."),
         opt("trunk_radius", "number", "0.045 x height", "Radius of the trunk at the ground."),
         opt("twigs", "integer", "260", "Density of branching: how many points in the crown the branches must reach."),
         opt("resolution", "integer", "34", "Growth steps per tree height. Higher gives smoother, denser branches."),

@@ -291,6 +291,36 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         nodes.push(Node { p, parent, r: 0.0, kids: vec![] });
         nodes[parent].kids.push(parent + 1);
     }
+    // A cartoon tree forks: one limb from the trunk top out and up into each crown mass that sits to a side,
+    // so the fork shows below the leaves. Without this every point pulls the top node the same way and the
+    // trunk just carries on as one pole into the crown.
+    if clumpy && crowns.len() >= 2 {
+        let top = nodes.len() - 1;
+        let tp = nodes[top].p;
+        let mut order: Vec<usize> = (0..crowns.len()).collect();
+        order.sort_by(|x, y| vols[*y].partial_cmp(&vols[*x]).unwrap_or(std::cmp::Ordering::Equal));
+        let mut dirs: Vec<V3> = Vec::new();
+        for ci in order {
+            let aim = crowns[ci].0 - V3::Z * crowns[ci].1.z * 0.35;
+            let off = aim - tp;
+            let flat = V3::new(off.x, off.y, 0.0);
+            if dirs.len() >= 4 || off.z < step || flat.length() < h * 0.12 || dirs.iter().any(|d| d.dot(flat.normalize()) > 0.8) {
+                continue;
+            }
+            dirs.push(flat.normalize());
+            let n = ((off.length() / step).ceil() as usize).max(2);
+            let mut parent = top;
+            for k in 1..=n {
+                let t = k as f64 / n as f64;
+                // Out first, then up: the limb leaves the trunk at a wide angle and curves into the leaves.
+                let p = tp + flat * t.powf(0.75) + V3::Z * off.z * t.powf(1.35);
+                let id = nodes.len();
+                nodes.push(Node { p, parent, r: 0.0, kids: vec![] });
+                nodes[parent].kids.push(id);
+                parent = id;
+            }
+        }
+    }
     // Space colonisation: each point pulls its nearest node; pulled nodes grow one step; reached points die.
     let kill = step * 2.0;
     let reach = a.pos("reach", h)?;
