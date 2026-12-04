@@ -585,7 +585,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "After booleans the faces are n-gons, which is fine. Run `triangulate` only if the target needs triangles.",
         ],
         "humanoid" => &[
-            "Body: `humanoid` gives a starting body fitted from real models (realistic, stylised, chibi, blocky): pick the base closest in build and head size, then match the reference with its knobs and limb edits. Or one `skin` from your own limbs (`blockout` reads them from a straight front picture). Never a stack of capsules.",
+            "Body: one `skin` from a skeleton of limbs (`blockout` reads one from a straight front picture). Hands and feet go in the same call. Never a stack of capsules.",
             "Clothing: shells over the body (`loft` sections a little wider than the body). Hair: a base mass plus `strands`. Face: `sculpt` on the head.",
             "Gear: horns, straps and tails as `sweep`; shoulder plates as `patch`.",
         ],

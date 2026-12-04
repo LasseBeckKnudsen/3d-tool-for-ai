@@ -456,34 +456,6 @@ fn rebuild_slanted_limbs_in_pieces() {
 }
 
 #[test]
-fn humanoid_starting_bodies() {
-    let mut s = session();
-    for base in kiln::humanoid::names() {
-        run(&mut s, json!({"op": "reset"}));
-        let r = run(&mut s, json!({"op": "humanoid", "base": base, "height": 1.8, "max_triangles": 1500}));
-        let size = r["result"]["size"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
-        assert!(close(size[2], 1.8, 0.06), "{base}: height {}", size[2]);
-        let names: Vec<&str> = r["limbs"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
-        for joint in ["Hips", "Chest", "Head", "UpperArm.L", "LowerArm.R", "Hand.L", "UpperLeg.R", "LowerLeg.L", "Foot.R"] {
-            assert!(names.contains(&joint), "{base} lacks {joint}");
-        }
-        assert!(r["humanoid"]["source"]["licence"].as_str().unwrap().starts_with("CC0"), "{base} needs a CC0 source");
-        clean(&mut s, "body");
-    }
-    run(&mut s, json!({"op": "reset"}));
-    let r = run(&mut s, json!({"op": "humanoid", "base": "adult_male", "arms": 0, "limbs": {"Hand": {"color": "#ff0000"}, "Neck": {"remove": true}}, "add": [{"name": "ear", "path": [[0.08, -0.08, 1.64]], "radii": 0.03, "mirror": true}]}));
-    let limbs = r["limbs"].as_array().unwrap();
-    let get = |n: &str| limbs.iter().find(|l| l["name"] == n).cloned();
-    assert!(get("Neck").is_none());
-    assert_eq!(get("Hand.R").unwrap()["color"], "#ff0000");
-    assert!(get("ear.L").is_some() && get("ear.R").is_some());
-    let hand = get("Hand.L").unwrap();
-    let sh = get("UpperArm.L").unwrap()["path"][0][2].as_f64().unwrap();
-    assert!((hand["path"][0][2].as_f64().unwrap() - sh).abs() < 0.06, "arms 0 is a T-pose");
-    assert!(fail(&mut s, json!({"op": "humanoid", "base": "robot"})).starts_with("E_PARAM"));
-}
-
-#[test]
 fn foliage_cards_export_to_the_engine_with_the_foliage_shader() {
     let mut s = session();
     let crown = json!([{"center": [0, 0, 2], "size": [1, 1, 0.8]}]);
