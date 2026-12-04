@@ -176,7 +176,18 @@ pub fn substitute(v: &Value, vars: &Map<String, Value>) -> Result<Value, String>
             out.push_str(rest);
             Value::String(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(|x| substitute(x, vars)).collect::<Result<_, _>>()?),
+        Value::Array(a) => {
+            let mut items: Vec<Value> = a.iter().map(|x| substitute(x, vars)).collect::<Result<_, _>>()?;
+            // In a list of numbers a quoted number ("-5.25" beside "=i*2") is a number, not a name.
+            if items.iter().any(|x| x.is_number()) {
+                for x in &mut items {
+                    if let Some(n) = x.as_str().and_then(|t| t.trim().parse::<f64>().ok()) {
+                        *x = json!(n);
+                    }
+                }
+            }
+            Value::Array(items)
+        }
         Value::Object(o) => Value::Object(o.iter().map(|(k, x)| Ok((k.clone(), substitute(x, vars)?))).collect::<Result<_, String>>()?),
         other => other.clone(),
     })
@@ -651,7 +662,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "4. Wheels: one wheel, then `duplicate` and `mirror`. A `lathe` tyre profile with a rounded shoulder at 12 to 16 segments and a hub disc; 100 to 200 triangles per wheel. Tread blocks, spokes and bolt holes only when the picture shows them large: they are the first place a car wastes triangles. Wheels sit partly inside the body under the fender bulge; arches are boolean cuts only when the style is crisp. An arch cutter is a short cylinder on each SIDE, reaching into the body only as far as the tyre is wide; one cutter right across the car removes the floor and half the body.",
             "5. Trim: bumpers, lamps, grille, mirrors, handles as few, bold parts sized as in the picture (cartoon styles have big lamps and thick bumpers). Lamps get `material` emission. Door lines are colour or one `inset`, not modelled gaps.",
             "6. Budget: a stylised car reads fully at 1500 to 2500 triangles: body 400 to 700, wheels 500 to 800 together, the rest trim. Check from the picture's angle AND from the front, side and top: {\"op\":\"render\",\"views\":[\"front\",\"side\",\"top\"]}.",
-            "Boats: the hull is a `loft` from bow to stern, hollowed with boolean difference of a smaller copy (or `solidify` an open loft). Three things make it a boat and not a trough: the plan is a leaf shape (widest a little aft of the middle, pinched to a sharp stem at the bow, a small transom at the stern), the top edge (sheer) rises toward both ends (raise the end sections with `offset`: bow by 15 to 25% of the hull height, stern by 10%), and the sections are round-bottomed (`square` 0.2 to 0.4), not boxes. Then thwarts (seats), a gunwale rim as a `tube` along the top edge, keel; oar blades are broad paddles a fifth of the oar's length. Width about a third of the length for a rowing boat. The sides must flare: the gunwale is 15 to 25% wider than the hull at the waterline, and upright slab sides read as a box. Another way to hollow it: a `loft` with `rings` of closed U-shaped sections (outside down one side, inside back up) with `smooth` 2; its end caps close only the wall thickness, so add a transom board at the stern. Check that seat ends do not poke through the hull: render the hull and seats from below.",
+            "Boats: the hull is a `loft` from bow to stern, hollowed with boolean difference of a smaller copy (or `solidify` an open loft). Three things make it a boat and not a trough: the plan is a leaf shape (widest a little aft of the middle, pinched to a sharp stem at the bow, a small transom at the stern), the top edge (sheer) rises toward both ends (raise the end sections with `offset`: bow by 15 to 25% of the hull height, stern by 10%), and the sections are round-bottomed (`square` 0.2 to 0.4), not boxes. A lighter inside: after the hull is finished, {\"op\":\"color\",\"object\":\"hull\",\"faces\":{\"side\":\"+z\"},\"color\":\"#c9a36b\",\"as\":\"hull_inside\"} takes the faces that look up, which on an open hull are the inside. Then thwarts (seats), a gunwale rim as a `tube` along the top edge, keel; oar blades are broad paddles a fifth of the oar's length. Width about a third of the length for a rowing boat. The sides must flare: the gunwale is 15 to 25% wider than the hull at the waterline, and upright slab sides read as a box. Another way to hollow it: a `loft` with `rings` of closed U-shaped sections (outside down one side, inside back up) with `smooth` 2; its end caps close only the wall thickness, so add a transom board at the stern. Check that seat ends do not poke through the hull: render the hull and seats from below.",
         ],
         "environment" => &[
             "Buildings: follow {\"op\":\"guide\",\"topic\":\"building\"}, the full step by step. The points below are the short version and also cover street furniture, interiors and dungeons.",

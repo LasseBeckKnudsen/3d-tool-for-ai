@@ -486,7 +486,8 @@ pub fn op_skin(s: &mut Session, a: &Args) -> R {
                 }
             }
         } else if a.get("color").is_none() {
-            s.scene.objects[ix].1.color = Some(fallback);
+            // Limbs that all carry the same colour need no palette: the object simply gets that colour.
+            s.scene.objects[ix].1.color = Some(if want_colors && palette.len() == 1 { palette[0] } else { fallback });
         }
     }
     v["limbs"] = limbs_json(&limbs);

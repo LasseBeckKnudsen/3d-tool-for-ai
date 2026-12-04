@@ -1248,6 +1248,9 @@ pub fn detail_note(s: &Session) -> Option<Value> {
             *shaped += 1000;
         } else if PLAIN.contains(&op) {
             *plain += 1;
+            if op != "box" {
+                *sculpt += 1000;
+            }
         } else if SHAPING.contains(&op) {
             *shaped += 1;
             if matches!(op, "sculpt" | "displace" | "project_texture" | "bevel") {
@@ -1265,7 +1268,10 @@ pub fn detail_note(s: &Session) -> Option<Value> {
         walk(e, &mut plain, &mut shaped, &mut fine);
     }
     let total = plain + shaped;
-    if plain < 6 || plain * 10 < total * 6 {
+    // Round primitives are counted in `fine` by the thousand: all boxes and nothing round is a building, a crate
+    // or furniture, where boxes are the finished form.
+    let round = fine / 1000;
+    if plain < 6 || plain * 10 < total * 6 || round * 10 < plain {
         return None;
     }
     Some(json!({

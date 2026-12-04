@@ -540,6 +540,9 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             let (lo, hi) = crowns.iter().fold((V3::splat(f64::MAX), V3::splat(f64::MIN)), |m, c| (m.0.min(c.0 - c.1), m.1.max(c.0 + c.1)));
             let (cc, mut half) = ((lo + hi) * 0.5, (hi - lo) * 0.5 * 0.56);
             half.y = half.y.max(half.x * 0.5);
+            // Sit in the upper part of the crown: the underside stays open, so the fork and limbs show from below.
+            half.z *= 0.8;
+            let cc = cc + V3::Z * half.z * 0.45;
             let mut b = prim::icosphere(1.0, 1);
             for p in &mut b.positions {
                 *p = V3::new(p.x * half.x, p.y * half.y, p.z * half.z) + cc;
