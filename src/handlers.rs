@@ -762,8 +762,12 @@ fn op_color(s: &mut Session, a: &Args) -> R {
 
 fn op_join(s: &mut Session, a: &Args) -> R {
     let names = expand_names(s, a.op, a.strings("objects")?.unwrap_or_default())?;
-    if names.len() < 2 {
-        return Err(err("E_PARAM", "join: 'objects' needs at least 2 object names"));
+    if names.len() == 1 {
+        // Nothing to join: a pattern that matched one object is not worth failing a whole batch over.
+        return done(s, a, &names[0].clone(), json!({"note": "only one object matched, so nothing was joined"}));
+    }
+    if names.is_empty() {
+        return Err(err("E_PARAM", "join: 'objects' needs object names"));
     }
     let mut out = Mesh::new();
     let mut color = None;
@@ -1915,6 +1919,26 @@ pub static OPS: &[OpDef] = &[
         opt("name", "string", "auto", "Name of the result."),
         opt("replace", "boolean", "false", "Overwrite an existing object of that name."),
     ], r#"{"op":"scatter","object":"leaf","on":"canopy","count":300,"scale":[0.8,1.3],"droop":0.4,"name":"leaves"}"#),
+    op!("foliage", "create", crate::foliage::op_foliage, mutates, "Smart foliage: cover a crown shape with many small premade leaves, each lit by the shape's smooth normals instead of its own, so the mass shades softly like one big form while the outline stays leafy (the normal-transfer trick game trees and bushes use). Give the shape as existing objects (`on`, e.g. the blockout's crown balls) or as `crown` ellipsoids. Makes NAME and NAME_2 (a second tone), plus a dark core under the leaves.", [
+        opt("on", "string|string[]", "none", "Objects to cover; names may end in *. Each also gives one smooth shading ellipsoid (its bounding box), and with `core` it turns dark and is lit the same way."),
+        opt("crown", "object[]", "none", "Instead of `on`: ellipsoids [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}], one per foliage mass in the picture."),
+        opt("leaf", "string", "oval", "Premade leaf shape: diamond (2 triangles), oval (4), pointed (4, willow and bamboo), round (6, birch), heart (8), maple (10), oak (12), petal (6, blossom), needle (2), blade (3, grass), fan (6, ginkgo and palm), sprig (12, three leaves on a twig)."),
+        opt("size", "number|[min,max]", "0.45 x the mean crown radius", "Leaf length. Bigger leaves: fewer of them and fewer triangles."),
+        opt("density", "number", "1", "Leaves per area: 1 covers the shape about once; 0.5 leaves gaps that show the core."),
+        opt("count", "integer", "from density", "Exact number of leaves."),
+        opt("width", "number", "1", "Leaf width factor."),
+        opt("depth", "number", "0.5", "How deep into the shape leaves sit, in leaf lengths: deeper fills a layer, 0 is a skin."),
+        opt("tilt", "number", "35", "Random turn away from facing straight out, degrees."),
+        opt("droop", "number", "0.25", "0 to 1: tips pulled down."),
+        opt("color", "color", "green", "Leaf colour."),
+        opt("color2", "color", "warmer, paler", "Second tone, on a share `mix` of the leaves (object NAME_2)."),
+        opt("mix", "number", "0.3", "Share of leaves in the second tone; 0 for one tone."),
+        opt("core", "boolean", "true", "Dark mass under the leaves: with `on` those objects are recoloured, with `crown` NAME_core is made (80 triangles a volume)."),
+        opt("core_color", "color", "leaf colour, darker", "Colour of the core."),
+        opt("seed", "integer", "1", "Same seed, same leaves."),
+        opt("name", "string", "auto", "Name of the leaves object."),
+        opt("replace", "boolean", "false", "Overwrite existing objects of those names."),
+    ], r#"{"op":"foliage","crown":[{"center":[0,0,2.6],"size":[1.4,1.4,1.1]},{"center":[0.8,0,2.1],"size":[0.8,0.8,0.7]}],"leaf":"oval","color":[0.3,0.55,0.2]}"#),
     op!("blockout", "create", h3::op_blockout, reads, "For a straight front view of a plain character or creature (not for buildings, vehicles, props, plants, pictures drawn at an angle or three-quarter view, or figures with horns, wings, big weapons or wide armour, which it reads as extra limbs: build those directly from a proportion sheet with `skin`). One call builds a plain base body from the picture's skeleton (round limbs at the picture's positions and widths, fused into one skin and returned as editable `limbs`; pass a side picture too for real depth), a numbered map of the picture's parts with their colours and sizes in model units, and a first render next to the reference. Everything after it is fitted to this guide instead of being guessed.", [
         req("image", "string", "Reference picture (PNG or JPEG) on a plain background."),
         opt("height", "number", "1", "Height of the subject in model units."),
@@ -1940,7 +1964,7 @@ pub static OPS: &[OpDef] = &[
         opt("notch", "number", "0.2", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
         opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
         opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
-        opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
+        opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs. For a leafy crown with soft shading use \"leaves\": 0 and then the `foliage` op on the same crown."),
         opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass; with `lumpy` above 0, half as many again, smaller and faceted) ride on the masses and scallop the outline. Each clump is pale on top and dark underneath (see `tones`). `max_triangles` limits only the wood."),
         opt("tones", "boolean", "true", "With foliage clumps: the crown is ONE object NAME_crown with a small tone map texture: each clump pale on top and dark underneath, clumps high in the crown paler than low ones, about a third in a sunlit second green (`sun_color`). No extra triangles. false gives two flat-coloured objects, NAME_crown and NAME_crown_dark."),
         opt("lumpy", "number", "0.6", "With foliage clumps, 0 to 1: how much each clump reads as a cluster of leaves instead of a smooth ball. Vertices are pushed in and out at random and some poke out as tufts, the small clumps become twice as many smaller clusters for about the same triangles, and the crown is smooth shaded so the clusters read as soft lumps. 0 gives smooth round balls (a soft, toy-like crown)."),

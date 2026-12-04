@@ -599,6 +599,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
         ],
         "plant" => &[
             "Trees and bushes: `tree`. Use one `crown` ellipsoid per foliage mass in the picture, \"foliage\":\"clumps\" for cartoon and stylised crowns, and set `trunk_height` to where the trunk forks. A bush is a tree with a low fork.",
+            "Leafy crowns: `tree` with \"leaves\": 0 for the wood, then `foliage` on the same `crown` ellipsoids (or on your own crown objects) with a premade `leaf` (oval, maple, oak, round, pointed, sprig...): many small leaves lit by the crown's smooth shape, so it shades as one soft mass with a leafy edge. Also for hedges, bushes and blossom (`leaf`: petal).",
             "Conifers: `tree` with \"foliage\":\"tiers\". Small plants with a few big leaves, and potted plants: `plant`, with every leaf placed where the picture has it.",
             "Palms, flowers, cacti, bamboo and grass: build them yourself. Use `tube` for trunks and stems (`radii`, `ribs`), `tube` with `flat` or `sweep` with the lens profile for leaves and fronds, `radial_array` for petals, and `strands` for grass.",
             "Flowers on a bush: place them on the crown's outer surface (they hide if scattered inside the clumps). Add ground contact: a mound or patch of grass.",
@@ -608,7 +609,7 @@ pub fn playbook(topic: &str) -> Option<Value> {
             "Then add what makes this building itself: trim, beams, chimney, steps, sails, a balcony. Keep the edges crisp: do not `fuse` buildings.",
         ],
         "tools" => &[
-            "Generators first: `tree` (trees and bushes), `plant` (a few big leaves, potted plants), `rock`, `facade` and `roof` (buildings), `strands` (hair, grass, fur).",
+            "Generators first: `tree` (trees and bushes), `foliage` (premade leaves over a crown shape, soft shading), `plant` (a few big leaves, potted plants), `rock`, `facade` and `roof` (buildings), `strands` (hair, grass, fur).",
             "Round about an axis: `lathe`. Flat outline with thickness: `prism`. Along a path: `tube` (`radii`; `flat` for ribbons and leaves) or `sweep` (a section along a curve). Cross-section changing along an axis: `loft`; a body from side and top outlines: `profile_loft`. Curved sheet: `patch`. Body with limbs or branches: `skin`.",
             "Edit: `bevel`, `boolean`, `inset`/`extrude`, `taper`/`bend`/`twist`, `reshape` (vertices by rule), `sculpt` (local). Repeat: `array`, `radial_array`, `repeat`, `scatter`. Bulky volumes: `voxels`, then `rebuild`.",
             "Each tool's own description (`kiln ops NAME`) says how to use it and when it is wrong.",

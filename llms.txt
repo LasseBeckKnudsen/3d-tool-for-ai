@@ -28,135 +28,15 @@ Commands: `kiln --help`.
 
 ## Operations
 
-Each is {"op": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example (`--full` adds detailed advice). Create operations also take name?, at?, rotate?, anchor?, color?, replace?.
+Each is {"op": name, ...}. `kiln ops` gives one line on each; `kiln ops NAME NAME...` every parameter and an example (`--full` adds detailed advice). Create operations also take name, at, rotate, anchor, color, replace.
 
-### create
-
-- box(...): Box centred on the origin.
-- rounded_box(...): A soft box: one closed shape anywhere between a sharp box and an ellipsoid, optionally narrower at the top.
-- plane(...): Flat grid in the XY plane facing +Z.
-- sphere(...): UV sphere centred on the origin (quads with triangle fans at the poles).
-- icosphere(...): Sphere made of evenly sized triangles.
-- cylinder(...): Cylinder along Z, centred on the origin.
-- cone(...): Cone or truncated cone along Z, centred on the origin.
-- torus(...): Ring lying in the XY plane, centred on the origin.
-- capsule(...): Cylinder with hemispherical ends along Z, centred on the origin.
-- prism(points, ...): Extrude a 2D outline into a solid.
-- lathe(profile, ...): Revolve a profile around an axis.
-- tube(path, ...): Tube that follows a path of 3D points, round or flattened.
-- mesh(vertices, faces): Build an object from raw vertices and faces.
-- hull(...): Convex hull of points and/or of other objects' vertices.
-- trace(image, ...): Turn a reference image into a starting shape.
-- scatter(object, on, ...): Spread copies of one object over the surface of another.
-- blockout(image, ...): For a straight front view of a plain character or creature.
-- tree(...): A whole tree from a few numbers.
-- roof(...): A roof with thickness and overhang over a rectangular building, in the standard forms, with optional courses of tiles.
-- facade(...): A wall with real openings, by splitting it into floors and bays.
-- plant(...): A leafy plant in one call.
-- rock(...): A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles.
-- voxels(...): Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface.
-- loft(...): One smooth surface through a stack of cross-sections.
-- sweep(path, ...): Carry a cross-section along a smooth 3D spline.
-- patch(grid, ...): A smooth curved sheet through a grid of control points, rows by columns.
-- profile_loft(side, ...): One closed smooth body from two drawings.
-- strands(on, ...): Tapering, flattened locks that grow out of a surface and bend under gravity.
-
-### modify
-
-- reshape(object, ...): Move or delete vertices by a rule written as a small expression.
-
-### create
-
-- skin(...): One connected body from a skeleton of limbs.
-- carve(...): Build a solid from two or three reference images of the same object.
-
-### object
-
-- transform(...): Move, rotate and scale an object, or several as one rigid group.
-- align(object, ...): Position an object relative to another using bounding boxes.
-- duplicate(object, ...): Copy an object.
-- delete(...): Delete objects.
-- rename(object, to): Rename an object.
-- color(color, ...): Set an object's colour for renders and export.
-- material(...): Set how surfaces look beyond a flat colour.
-- join(objects, ...): Combine objects into one object without fusing their surfaces.
-- separate(object): Split an object into one object per disconnected shell.
-- shade(...): Choose smooth or flat shading.
-
-### edit
-
-- extrude(object, faces, ...): Push faces out (or in) and build walls around them.
-- inset(object, faces, thickness, ...): Shrink each selected face inside its own outline, leaving a rim of new faces.
-- bevel(object, width, ...): Chamfer or round sharp edges.
-- subdivide(object, ...): Subdivide every face into quads.
-- triangulate(object): Split every face into triangles.
-- merge_coplanar(object, ...): Merge neighbouring faces that lie in the same plane into single polygons.
-- weld(object, ...): Merge vertices that are closer than a distance.
-- cleanup(object): Remove zero-area faces, duplicate faces and unused vertices.
-- recalc_normals(object): Make all faces wind consistently and point outward.
-- flip(object, ...): Reverse the direction of faces.
-- delete_faces(object, faces): Delete faces, leaving a hole.
-- fill_holes(object, ...): Cap open boundary loops with new faces.
-- mirror(object, axis, ...): Mirror the mesh across a plane and weld the seam.
-- array(object, count, offset): Repeat the mesh in a line.
-- radial_array(object, count, ...): Repeat the mesh around an axis: spokes, petals, bolt circles.
-- solidify(object, thickness, ...): Give a surface thickness, turning an open sheet into a closed shell.
-- smooth(object, ...): Relax vertices toward their neighbours.
-- decimate(object, ...): Reduce the triangle count while keeping the shape, with one chosen method.
-- displace(object, strength, ...): Push vertices along their normals by 3D noise: rocks, terrain, organic roughness.
-- fuse(...): Melt several overlapping parts into ONE continuous skin with rounded joints, the way a sculpted or cast model looks.
-- sculpt(object, radius, ...): Soft brush for detail on any surface.
-- twist(object, angle, ...): Twist the mesh around an axis, progressively along its length.
-- taper(object, factor, ...): Scale the cross-section progressively along an axis.
-- bend(object, angle, ...): Bend the mesh into an arc along an axis.
-- boolean(object, mode, ...): Combine solids: union fuses, difference cuts the tool out of the object, intersection keeps only the overlap.
-- trim(object, normal, ...): Cut a solid with a plane, keep one side and cap the cut.
-- repair(object, ...): One-step fix-up: weld, remove bad faces, fill holes, recalculate normals.
-- project_texture(image, ...): Paint a picture onto objects by projecting it straight through them from one side.
-- name_faces(object, faces, name): Give a set of faces a name.
-- unwrap(object, ...): Create UV texture coordinates and report their quality.
-- remesh(object, ...): Rebuild a closed object as one even all-quad skin (voxel remesh).
-- rebuild(...): The second half of the voxel-first workflow.
-- quads(object, ...): Pair neighbouring triangles into quads where the pair is flat and well shaped.
-- optimize(object, ...): Try several ways of reducing triangles and measure each against the original.
-
-### verify
-
-- scene(): List every object with its size, position and counts.
-- inspect(...): Full report: counts, bounding box, area, volume, centre of mass, topology flags, and every detected issue with element ids, locations and a suggested fix.
-- faces(object, ...): List faces matching a selection with their id, centre, normal, area and side count.
-- measure(object, ...): Size and position of an object and, with `to`, the gap, overlap and offset between two objects.
-- contacts(...): How separate objects meet.
-- render(...): Render a labelled multi-view preview PNG.
-- review(): Critique the whole scene before export.
-- spec(object, ...): Record what the finished object must satisfy.
-- check(...): Evaluate every recorded spec in full and report pass or fail per check.
-- compare(object, ...): Measure how far an object's surface is from another object's, or from its own earlier state at a checkpoint.
-- section(...): Cut objects with a plane and measure the cross-section.
-- variants(ops, vary, ...): Try several values of a parameter and see the results side by side in one picture, with statistics for each.
-- uv_layout(object, ...): Draw an object's UV islands in texture space and report UV quality.
-- zoom(image, ...): Enlarge a reference picture, or one part of it, with a ruler grid in model units drawn over it, so positions and sizes can be read off instead of guessed.
-- segment(image, ...): Split a reference image into its areas of similar colour.
-- reference_info(image, ...): Measure a reference image.
-- reference(image, ...): Compare the model's outline with a reference image from one view.
-
-### io
-
-- import(path, ...): Load a mesh file as one or more objects.
-- export(path, ...): Write objects to a file.
-
-### session
-
-- undo(...): Undo the most recent changes.
-- reset(): Delete every object.
-- checkpoint(name): Save the whole scene under a name.
-- restore(name): Return the scene to a checkpoint.
-- recipe_save(name, ops, ...): Save a parametric sequence of operations as a reusable recipe file.
-- recipe(name, ...): Run a saved recipe with arguments.
-- recipes(...): List saved recipes with their parameters, or show one in full.
-- draw_texture(path, shapes, ...): Paint flat shapes into a PNG to use as a texture.
-- repeat(count, ops, ...): Run a list of operations several times with a counter, for rows, rings and stacks of parts.
-- guide(...): Recipes by subject.
-- ops(...): List operations, or describe some.
+create: box rounded_box plane sphere icosphere cylinder cone torus capsule prism lathe tube mesh hull trace scatter foliage blockout tree roof facade plant rock voxels loft sweep patch profile_loft strands
+modify: reshape
+create: skin carve
+object: transform align duplicate delete rename color material join separate shade
+edit: extrude inset bevel subdivide triangulate merge_coplanar weld cleanup recalc_normals flip delete_faces fill_holes mirror array radial_array solidify smooth decimate displace fuse sculpt twist taper bend boolean trim repair project_texture name_faces unwrap remesh rebuild quads optimize
+verify: scene inspect faces measure contacts render review spec check compare section variants uv_layout zoom segment reference_info reference
+io: import export
+session: undo reset checkpoint restore recipe_save recipe recipes draw_texture repeat guide ops
 
 More: docs/reference.html (every tool, check and the architecture), skills/kiln/SKILL.md.

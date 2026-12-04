@@ -28,3 +28,4 @@ pub mod contact;
 pub mod track;
 pub mod spline;
 pub mod curves;
+pub mod foliage;

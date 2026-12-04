@@ -63,17 +63,22 @@ pub struct Material {
     pub cutout: Option<f32>,
     /// Multiply the texture by the object's colour.
     pub tint: bool,
+    /// Foliage shading: ellipsoids [cx, cy, cz, rx, ry, rz] whose smooth surface normals replace the faces' own,
+    /// so many small leaf cards light as one soft mass. Empty for ordinary shading.
+    pub normal_shell: Vec<[f64; 6]>,
+    /// The object's bounding box [min, max] when the shell was set; a moved or scaled object maps back into it.
+    pub shell_box: Option<[f64; 6]>,
 }
 
 impl Default for Material {
     fn default() -> Self {
-        Material { emission: [0.0; 3], emission_strength: 0.0, opacity: 1.0, double_sided: false, metallic: 0.0, roughness: 0.7, texture: None, cutout: None, tint: false }
+        Material { emission: [0.0; 3], emission_strength: 0.0, opacity: 1.0, double_sided: false, metallic: 0.0, roughness: 0.7, texture: None, cutout: None, tint: false, normal_shell: vec![], shell_box: None }
     }
 }
 
 impl Material {
     pub fn is_default(&self) -> bool {
-        !self.glows() && self.opacity >= 1.0 && !self.double_sided && self.metallic == 0.0 && self.roughness == 0.7 && self.texture.is_none()
+        !self.glows() && self.opacity >= 1.0 && !self.double_sided && self.metallic == 0.0 && self.roughness == 0.7 && self.texture.is_none() && self.normal_shell.is_empty()
     }
     pub fn glows(&self) -> bool {
         self.emission_strength > 0.0 && self.emission.iter().any(|c| *c > 0.0)
@@ -111,6 +116,12 @@ impl Material {
         if let Some(c) = self.cutout {
             v["cutout"] = json!(c);
         }
+        if !self.normal_shell.is_empty() {
+            v["normal_shell"] = json!(self.normal_shell);
+            if let Some(b) = self.shell_box {
+                v["shell_box"] = json!(b);
+            }
+        }
         v
     }
 
@@ -130,9 +141,56 @@ impl Material {
         m.roughness = f("roughness").unwrap_or(0.7);
         m.cutout = f("cutout");
         m.tint = v.get("tint").and_then(|x| x.as_bool()).unwrap_or(false);
+        let six = |x: &Value| -> Option<[f64; 6]> {
+            let l = x.as_array().filter(|l| l.len() == 6)?;
+            let mut o = [0.0; 6];
+            for (k, e) in l.iter().enumerate() {
+                o[k] = e.as_f64()?;
+            }
+            Some(o)
+        };
+        m.normal_shell = v.get("normal_shell").and_then(|x| x.as_array()).map(|l| l.iter().filter_map(six).collect()).unwrap_or_default();
+        m.shell_box = v.get("shell_box").and_then(six);
         if let Some(p) = v.get("texture").and_then(|p| p.as_str()) {
             m.texture = Texture::load(std::path::Path::new(p)).ok().map(Arc::new);
         }
         m
     }
+}
+
+/// Smooth normal of a set of ellipsoids at `p`: each one's gradient, weighted strongly toward the nearest,
+/// so lobes blend without seams.
+pub fn shell_normal(shell: &[[f64; 6]], p: crate::mesh::V3) -> crate::mesh::V3 {
+    use crate::mesh::V3;
+    let mut n = V3::ZERO;
+    for e in shell {
+        let (c, r) = (V3::new(e[0], e[1], e[2]), V3::new(e[3], e[4], e[5]).max(V3::splat(1e-9)));
+        let q = (p - c) / r;
+        let d = q.length().max(1e-3);
+        n += (q / r).normalize_or_zero() / d.powi(8);
+    }
+    n.normalize_or_zero()
+}
+
+/// Per-corner shading normals for an object: the foliage shell when it has one, else its smooth angle, else None (flat).
+pub fn shading_normals(mesh: &crate::mesh::Mesh, shade: Option<f64>, mat: Option<&Material>) -> Option<Vec<crate::mesh::V3>> {
+    use crate::mesh::V3;
+    let Some(m) = mat.filter(|m| !m.normal_shell.is_empty()) else { return shade.map(|a| mesh.corner_normals(a)) };
+    let (lo, hi) = mesh.bbox()?;
+    let map = |p: V3| match m.shell_box {
+        Some(b) => {
+            let (blo, bhi) = (V3::new(b[0], b[1], b[2]), V3::new(b[3], b[4], b[5]));
+            blo + (p - lo) / (hi - lo).max(V3::splat(1e-12)) * (bhi - blo)
+        }
+        None => p,
+    };
+    let mut out = Vec::with_capacity(mesh.corners.len());
+    for f in 0..mesh.num_faces() {
+        let fallback = mesh.face_normal(f);
+        for &v in mesh.face(f) {
+            let n = shell_normal(&m.normal_shell, map(mesh.positions[v as usize]));
+            out.push(if n == V3::ZERO { fallback } else { n });
+        }
+    }
+    Some(out)
 }

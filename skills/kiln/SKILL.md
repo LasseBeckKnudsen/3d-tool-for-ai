@@ -19,7 +19,8 @@ triangles only where the render shows them. There is no triangle budget: you jud
    (or humanoid, creature, building, nature, vehicle, prop). Then `kiln ops NAME NAME...` for the tools
    you use: each tool explains itself there, with every parameter and an example.
 3. Write the whole model as one JSON file starting with `{"op":"reset"}` and ending with `{"op":"render"}`.
-   Run it, look at the picture, edit the file, run again. Batches are atomic.
+   Run it, look at the picture, fix what clearly differs from the reference, run again. Stop when a
+   round would not change what the render shows: extra rounds cost turns, not quality. Batches are atomic.
 4. Read `hints` and `warnings` in the result. Errors say what to fix.
 5. Finish with `{"op":"review"}` and `{"op":"export","path":"model.glb","merge":true}`.
 

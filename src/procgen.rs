@@ -517,8 +517,30 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
         let budget = a.int_or("max_triangles", if clumpy { 500 } else { 3000 })? as usize;
         if budget >= 200 && one.num_triangles() > budget {
-            one = crate::ops::decimate(&one, budget);
-            crate::ops::cleanup(&mut one, 1e-16);
+            // Decimation now and then folds two triangles onto the same three corners: drop both, which
+            // leaves the surface around them closed, then tidy up.
+            let mut d = crate::ops::decimate(&one, budget);
+            let mut seen: std::collections::HashMap<[u32; 3], usize> = std::collections::HashMap::new();
+            for f in 0..d.num_faces() {
+                let fv = d.face(f);
+                if fv.len() == 3 {
+                    let mut k = [fv[0], fv[1], fv[2]];
+                    k.sort();
+                    *seen.entry(k).or_default() += 1;
+                }
+            }
+            let twice: std::collections::HashSet<[u32; 3]> = seen.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+            if !twice.is_empty() {
+                let faces: Vec<[u32; 3]> = (0..d.num_faces()).map(|f| {
+                    let fv = d.face(f);
+                    let mut k = [fv[0], fv[1], *fv.get(2).unwrap_or(&fv[0])];
+                    k.sort();
+                    k
+                }).collect();
+                d.retain_faces(|f| !twice.contains(&faces[f]));
+            }
+            crate::ops::cleanup(&mut d, 1e-16);
+            one = d;
         }
         if one.num_faces() > 0 {
             wood = one;

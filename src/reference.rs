@@ -568,20 +568,16 @@ pub fn llms_txt() -> String {
         let first = desc.split(". ").next().unwrap_or(desc).trim_end_matches('.');
         t.push_str(&format!("- `{}`: {first}.\n", tool["name"].as_str().unwrap_or("")));
     }
-    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}; only required parameters are shown, `...` marks optional ones. `kiln ops NAME` (several names at once) gives every parameter and an example (`--full` adds detailed advice). Create operations also take name?, at?, rotate?, anchor?, color?, replace?.\n");
+    t.push_str("\n## Operations\n\nEach is {\"op\": name, ...}. `kiln ops` gives one line on each; `kiln ops NAME NAME...` every parameter and an example (`--full` adds detailed advice). Create operations also take name, at, rotate, anchor, color, replace.\n");
     let mut group = "";
     for d in handlers::ops() {
         if d.group != group {
             group = d.group;
-            t.push_str(&format!("\n### {group}\n\n"));
+            t.push_str(&format!("\n{group}:"));
         }
-        // Required parameters only: `kiln ops NAME` lists the optional ones, so the index stays short to read.
-        let mut sig: Vec<String> = d.params.iter().filter(|p| p.req).map(|p| p.name.to_string()).collect();
-        if d.params.iter().any(|p| !p.req) {
-            sig.push("...".into());
-        }
-        t.push_str(&format!("- {}({}): {}.\n", d.name, sig.join(", "), handlers::index_line(d.summary)));
+        t.push_str(&format!(" {}", d.name));
     }
+    t.push('\n');
     t.push_str("\nMore: docs/reference.html (every tool, check and the architecture), skills/kiln/SKILL.md.\n");
     t
 }

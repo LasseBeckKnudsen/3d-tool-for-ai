@@ -82,7 +82,7 @@ fn export_obj(objects: &[Named], y_up: bool) -> String {
                 let _ = writeln!(s, "vt {} {}", t[0], t[1]);
             }
         }
-        let normals = o.shade.map(|a| m.corner_normals(a));
+        let normals = crate::material::shading_normals(m, o.shade, o.mat);
         if let Some(ns) = &normals {
             for n in ns {
                 let q = conv(*n, y_up);
@@ -174,7 +174,7 @@ fn export_glb(objects: &[Named], y_up: bool) -> Vec<u8> {
         if tris.is_empty() {
             continue;
         }
-        let smooth = o.shade.map(|a| o.mesh.corner_normals(a));
+        let smooth = crate::material::shading_normals(o.mesh, o.shade, o.mat);
         let has_uv = o.mesh.has_uvs();
         let mut pos: Vec<f32> = Vec::with_capacity(tris.len() * 9);
         let mut nrm: Vec<f32> = Vec::with_capacity(tris.len() * 9);

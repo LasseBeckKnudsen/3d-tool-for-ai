@@ -539,7 +539,7 @@ pub fn render(objects: &[RenderObject], opt: &RenderOpts) -> Image {
         .iter()
         .map(|o| {
             let (tris, cor, src) = o.mesh.triangulate_corners();
-            Prep { tris, cor, src, cn: o.shade.map(|a| o.mesh.corner_normals(a)), fnorm: (0..o.mesh.num_faces()).map(|f| o.mesh.face_normal(f)).collect() }
+            Prep { tris, cor, src, cn: crate::material::shading_normals(o.mesh, o.shade, o.mat), fnorm: (0..o.mesh.num_faces()).map(|f| o.mesh.face_normal(f)).collect() }
         })
         .collect();
 
@@ -606,7 +606,7 @@ pub fn render(objects: &[RenderObject], opt: &RenderOpts) -> Image {
                     None => [-1.0; 3],
                 };
                 let fr = Frag {
-                    textured: textured && opt.mode == Mode::Shaded, base, id: oi as u32 + 1, back, mode: opt.mode, cut: back && opt.section.is_some(), key, fill, eye: f3(d), has_uv,
+                    textured: textured && opt.mode == Mode::Shaded, base, id: oi as u32 + 1, back: back && !o.mat.map_or(false, |m| !m.normal_shell.is_empty()), mode: opt.mode, cut: back && opt.section.is_some(), key, fill, eye: f3(d), has_uv,
                     tex, tint: o.tint, cutout: mt.and_then(|m| m.cutout).filter(|_| tex.is_some()).unwrap_or(-1.0), opacity: mt.map_or(1.0, |m| m.opacity), glow,
                 };
                 t.tri([proj(ps[0]), proj(ps[1]), proj(ps[2])], ns, uv, clip, &fr);

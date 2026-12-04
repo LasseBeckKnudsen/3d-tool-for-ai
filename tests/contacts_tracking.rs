@@ -115,7 +115,7 @@ fn llms_txt_is_current() {
     // llms.txt in the repository root is generated: `cargo run --release -- llms > llms.txt`
     let on_disk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/llms.txt")).unwrap_or_default();
     assert!(on_disk == kiln::reference::llms_txt(), "llms.txt is stale: run `cargo run --release -- llms > llms.txt`");
-    assert!(on_disk.contains("contacts("));
+    assert!(on_disk.contains(" contacts "));
     let skill = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/skills/kiln/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: kiln\n"));
 }
