@@ -1484,7 +1484,15 @@ pub fn op_fuse(s: &mut Session, a: &Args) -> R {
     let apply = a.bool_or("apply", false)?;
     let mark = s.mark();
     let tris_before: usize = names.iter().filter_map(|n| s.mesh(n).ok()).map(|m| m.num_triangles()).sum();
-    let preview = s.resolve(a.str("path")?.unwrap_or(&format!("{out_name}_fuse_preview.png")));
+    let preview = match a.str("path")? {
+        Some(p) => s.resolve(p),
+        // Like `render`: without a path the picture goes beside the project file, not into the current folder.
+        None => {
+            let dir = s.render_dir.clone().unwrap_or_else(|| s.base_dir.clone());
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(format!("{out_name}_fuse_preview.png"))
+        }
+    };
     let tmp = preview.with_extension("before.png");
     let shot = |s: &mut Session, objects: &[String], path: &std::path::Path| -> R {
         s.exec(&json!({"op": "render", "objects": objects, "views": ["front", "iso"], "size": 380, "issues": false, "axes": false, "path": path.to_string_lossy()}))

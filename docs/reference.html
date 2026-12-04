@@ -506,8 +506,8 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>leaf_thickness</code></td><td>number</td><td><code>0.1 x leaf_length</code></td><td>Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles.</td></tr>
 <tr><td><code>fold</code></td><td>number</td><td><code>0.15</code></td><td>How much the blade folds up along its midrib, -1 to 1. 0 is flat.</td></tr>
 <tr><td><code>droop</code></td><td>number</td><td><code>0.25</code></td><td>How much the blade hangs toward its tip.</td></tr>
-<tr><td><code>leaf_pitch</code></td><td>number</td><td><code>-35</code></td><td>Degrees the blades of the outer leaves point above level. Negative hangs them tip-down so their upper faces show from the side, as most houseplants hold them; positive lifts the tips. Inner leaves stand 25 degrees higher.</td></tr>
-<tr><td><code>spread</code></td><td>number</td><td><code>60</code></td><td>Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat.</td></tr>
+<tr><td><code>leaf_pitch</code></td><td>number</td><td><code>-35</code></td><td>Degrees the blades of the outer leaves point above level. Negative hangs them tip-down so their upper faces show from the side, as most houseplants hold them; positive lifts the tips. Inner leaves stand 25 degrees higher. Ignored for leaves placed with `leaf_at`: those lie as drawn.</td></tr>
+<tr><td><code>spread</code></td><td>number</td><td><code>60</code></td><td>Degrees the outermost leaves lean away from upright. 20 is a tight upright plant, 90 lies flat. Ignored with `leaf_at`: move the points instead.</td></tr>
 <tr><td><code>stem_radius</code></td><td>number</td><td><code>0.02 x height</code></td><td>Thickness of the stems.</td></tr>
 <tr><td><code>stem_segments</code></td><td>integer</td><td><code>4</code></td><td>Sides round each stem, 3 to 12. A stem costs 8 x this in triangles.</td></tr>
 <tr><td><code>leaf_segments</code></td><td>integer</td><td><code>6</code></td><td>Divisions along a blade; 3 for low-poly.</td></tr>

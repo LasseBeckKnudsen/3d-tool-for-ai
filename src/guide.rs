@@ -409,7 +409,7 @@ pub fn review(s: &Session) -> Value {
                 let bv = hulls[j].get_or_insert_with(|| crate::bvh::Bvh::build(&bo.mesh));
                 let n = ao.mesh.positions.len();
                 let stepv = (n / 24).max(1);
-                let inside = n > 0 && ao.mesh.positions.iter().step_by(stepv).all(|p| bv.ray_all(*p, dir).iter().filter(|h| h.0 > 1e-9).count() % 2 == 1);
+                let inside = n > 0 && ao.mesh.positions.iter().step_by(stepv).all(|p| [dir, V3::Z, V3::new(0.2, -0.97, 0.14)].iter().all(|d| bv.ray_all(*p, *d).iter().filter(|h| h.0 > 1e-9).count() % 2 == 1));
                 if inside {
                     add("warning", an, format!("'{an}' sits entirely inside '{bn}', so it cannot be seen from any side"), "move it out until it shows (toward the front is -y), make it larger than the part it sits on, or delete it");
                     break;
