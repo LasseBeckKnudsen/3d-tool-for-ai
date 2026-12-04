@@ -7,6 +7,7 @@
 - Decide what the subject is and read its recipe: `kiln guide humanoid` (or creature, plant, building, nature, vehicle, environment, prop). `kiln guide tools` says which tool fits which job.
 - Set a triangle budget with a reason: {"op":"budget","triangles":4000,"why":"..."}. Extra triangles must show in the render.
 - Build in batches: `kiln do '[...ops]' --project m.kiln`. Each change returns a health summary; read `hints`, `warnings`, `changes` and `stale`.
+- Save turns: every call is a turn. End a batch of changes with its checks ({"op":"render"}, {"op":"contacts"}, {"op":"review"}) in the same call, look up several operations or guides at once (`kiln ops loft tube`, `kiln guide vehicle game_asset`, or a list as name/topic), and do not re-read the scene after a change: the result already has it.
 - Look: {"op":"render"}. Check fit between parts: {"op":"contacts"}. Critique: {"op":"review"}.
 - Export: {"op":"export","path":"model.glb"}. Re-export when a batch says the file is stale.
 

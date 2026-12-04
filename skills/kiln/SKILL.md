@@ -27,8 +27,8 @@ triangles only where the picture clearly gets better for them.
    width, depth and height read off the picture (`{"op":"zoom","image":"ref.jpg","height":H}` puts a ruler on it).
 3. **Set a triangle budget with a reason**: `{"op":"budget","triangles":4000,"why":"hero prop, seen close"}`.
    `{"op":"budget"}` lists typical ranges. Every batch then reports the total.
-4. **Build in batches** of 3 to 8 operations while exploring; a whole build can go in one file with
-   `kiln run build.json --project m.kiln`. Use real forms (`prism`, `lathe`, `tube` with `radii`, `skin`,
+4. **Build in batches**: 3 to 8 operations while trying an unfamiliar tool, whole passes (10 to 40)
+   once the plan is clear. A whole build can go in one file with `kiln run build.json --project m.kiln`. Use real forms (`prism`, `lathe`, `tube` with `radii`, `skin`,
    `loft`, `tree`, `facade`, `roof`), not plain boxes and spheres. Place parts with `align`.
 5. **Read every result**: `hints` (what the step broke), `warnings`, `changes` (which objects the batch
    added, changed, removed) and `stale` (an export the batch made out of date).
@@ -38,6 +38,21 @@ triangles only where the picture clearly gets better for them.
    inside. A part that touches nothing and hangs just off another comes with the `transform` that closes the gap.
 8. **Finish**: `{"op":"review"}` (mesh issues, loose parts, heavy parts, plain primitives, a stale last
    picture), one last `render`, then `{"op":"export","path":"model.glb","merge":true}`.
+
+## Saving turns and tokens
+
+Every call is a turn, and turns cost more than operations.
+
+- End a batch of changes with the checks you want, in the same call:
+  `[...changes, {"op":"render"}, {"op":"contacts"}, {"op":"review"}]`. Do not call render, review or
+  inspect separately afterwards.
+- Look things up several at a time: `kiln ops loft tube skin`, `kiln guide vehicle game_asset`
+  (over MCP or inside a batch: `{"op":"ops","name":["loft","tube"]}`, `{"op":"guide","topic":[...]}`).
+- Do not re-read the scene after a change: the result already gives size, triangles, issues and the
+  `changes` list. `scene` and `inspect` are for when you are lost, not for every step.
+- Render once per pass, not after every part. One render with `"beside"` replaces a look at the reference.
+- Long batches already print a short result; use `--full` only when you need every summary.
+- Fix a failed batch by editing it and running it again: atomic batches leave nothing half done.
 
 ## Rules that save time
 

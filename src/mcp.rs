@@ -40,11 +40,11 @@ fn catalogue() -> String {
 
 pub fn tools() -> Value {
     let run_desc = format!(
-        "Run a batch of 3D modeling operations in order and get a JSON result per operation. This is the main tool: it creates, edits, verifies, renders and exports.\n\n{}\n\nEach operation is {{\"op\": name, ...params}}. Every operation that changes the scene returns a health summary of the object (size, centre, watertight, issues), so check it instead of assuming success. By default the batch is atomic: if one operation fails, none are applied and the error says which one and why. Operations that draw a picture (render, section, variants, uv_layout, reference) return the image. When a result has `hints` or `spec`, read them: they say what the step broke and which acceptance checks still fail. New to a kind of task? Run {{\"op\":\"guide\"}} first.\n\nCreate operations also accept: name?, at?, rotate?, anchor? (origin|bottom|center), color?, replace?.\nFace selection (`faces`): \"all\", [ids], {{\"side\":\"+z\"}}, {{\"side\":\"+z\",\"extreme\":true}}, {{\"normal\":[x,y,z],\"angle\":deg}}, {{\"box\":[[min],[max]]}}, a face name such as \"top\" or \"hole.*\" (primitives and boolean tools name their faces; `name_faces` adds your own), {{\"and\":[..]}}, {{\"or\":[..]}}, {{\"not\":q}}.\n\nOperations (a trailing ? marks optional parameters; call kiln_ops for full docs):\n{}",
+        "Run a batch of 3D modeling operations in order and get a JSON result per operation. This is the main tool: it creates, edits, verifies, renders and exports.\n\n{}\n\nEach operation is {{\"op\": name, ...params}}. Every operation that changes the scene returns a health summary of the object (size, centre, watertight, issues), so check it instead of assuming success. By default the batch is atomic: if one operation fails, none are applied and the error says which one and why. Operations that draw a picture (render, section, variants, uv_layout, reference) return the image. When a result has `hints` or `spec`, read them: they say what the step broke and which acceptance checks still fail. New to a kind of task? Run {{\"op\":\"guide\"}} first. Save turns: every call costs a turn, so end a batch of changes with the checks you want ({{\"op\":\"render\"}}, {{\"op\":\"contacts\"}}, {{\"op\":\"review\"}}, {{\"op\":\"export\"}}) instead of calling the other tools afterwards, and look up several operations or guides in one call (name or topic as a list).\n\nCreate operations also accept: name?, at?, rotate?, anchor? (origin|bottom|center), color?, replace?.\nFace selection (`faces`): \"all\", [ids], {{\"side\":\"+z\"}}, {{\"side\":\"+z\",\"extreme\":true}}, {{\"normal\":[x,y,z],\"angle\":deg}}, {{\"box\":[[min],[max]]}}, a face name such as \"top\" or \"hole.*\" (primitives and boolean tools name their faces; `name_faces` adds your own), {{\"and\":[..]}}, {{\"or\":[..]}}, {{\"not\":q}}.\n\nOperations (a trailing ? marks optional parameters; call kiln_ops for full docs):\n{}",
         handlers::CONVENTIONS,
         catalogue()
     );
-    json!([
+    let mut t = json!([
         {
             "name": "kiln_run",
             "title": "Run modeling operations",
@@ -62,8 +62,8 @@ pub fn tools() -> Value {
         {
             "name": "kiln_ops",
             "title": "Describe operations",
-            "description": "Documentation for the operations kiln_run accepts. Without a name: the catalogue grouped by purpose. With a name: every parameter with type, default and meaning, plus a working example. Use name \"selection\" for the face selection syntax.",
-            "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Operation name, or \"selection\"."}}},
+            "description": "Documentation for the operations kiln_run accepts. Without a name: the catalogue grouped by purpose. With a name: every parameter with type, default and meaning, plus a working example. Use name \"selection\" for the face selection syntax. Pass a list of names to read several in one call.",
+            "inputSchema": {"type": "object", "properties": {"name": {"description": "Operation name, \"selection\", or a list of names.", "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -108,8 +108,8 @@ pub fn tools() -> Value {
         {
             "name": "kiln_guide",
             "title": "Workflow playbooks",
-            "description": "Step-by-step playbooks for a kind of task with example operations: start, hard_surface, organic, from_reference (modelling from images), printable, game_asset, repair, uv, optimize, verify. Without a topic it lists them and returns the core loop. Read the relevant one before starting.",
-            "inputSchema": {"type": "object", "properties": {"topic": {"type": "string", "description": "Playbook to read."}}},
+            "description": "Step-by-step playbooks for a kind of task with example operations: start, hard_surface, organic, from_reference (modelling from images), printable, game_asset, repair, uv, optimize, verify. Without a topic it lists them and returns the core loop. Read the relevant one before starting; pass a list to read several in one call.",
+            "inputSchema": {"type": "object", "properties": {"topic": {"description": "Playbook to read, or a list of them.", "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -125,7 +125,16 @@ pub fn tools() -> Value {
             "description": "Undo the most recent scene-changing operations.",
             "inputSchema": {"type": "object", "properties": {"steps": {"type": "integer", "description": "How many operations to undo. Default 1."}}}
         }
-    ])
+    ]);
+    // Each extra call is a turn: point the shortcuts back at one batch.
+    for tool in t.as_array_mut().into_iter().flatten() {
+        let name = tool["name"].as_str().unwrap_or("").to_string();
+        if let Some(op) = name.strip_prefix("kiln_").filter(|o| ["render", "inspect", "review", "scene"].contains(o)) {
+            let d = tool["description"].as_str().unwrap_or("").to_string();
+            tool["description"] = json!(format!("{d} Right after changes, put {{\"op\":\"{op}\"}} at the end of the kiln_run batch instead: one call, not two."));
+        }
+    }
+    t
 }
 
 pub struct Server {

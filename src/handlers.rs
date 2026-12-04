@@ -1748,7 +1748,15 @@ fn op_reset(s: &mut Session, _a: &Args) -> R {
 }
 
 fn op_ops(_s: &mut Session, a: &Args) -> R {
-    describe(a.str("name")?).map_err(|m| err("E_UNKNOWN_OP", m))
+    // Several at once saves a call per operation looked up.
+    match a.strings("name")? {
+        Some(l) if l.len() > 1 => {
+            let docs: Result<Vec<Value>, String> = l.iter().map(|n| describe(Some(n))).collect();
+            Ok(json!({"ops": docs.map_err(|m| err("E_UNKNOWN_OP", m))?}))
+        }
+        Some(l) => describe(l.first().map(|s| s.as_str())).map_err(|m| err("E_UNKNOWN_OP", m)),
+        None => describe(None).map_err(|m| err("E_UNKNOWN_OP", m)),
+    }
 }
 
 // ------------------------------------------------------------------ table
@@ -2491,9 +2499,9 @@ pub static OPS: &[OpDef] = &[
         opt("vars", "object", "none", "Extra named values usable as \"$name\" and inside expressions."),
     ], r#"{"op":"repeat","count":6,"ops":[{"op":"box","name":"step_${i}","size":[1,0.3,0.1],"at":[0,"=i*0.3","=i*0.1"]}]}"#),
     op!("guide", "session", h2::op_guide, reads, "Recipes by subject (humanoid, creature, plant, building, nature, vehicle, environment, prop), which tool to use when (tools), what to do when primitives are not enough (organic), and playbooks by technique: which tools and methods fit, step by step with example operations. Read the recipe for your subject before starting.", [
-        opt("topic", "string", "list topics", "A subject recipe: humanoid, creature, plant, building, nature, vehicle, environment or prop. Or tools, organic. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
+        opt("topic", "string|string[]", "list topics", "A list reads several in one call, e.g. [\"vehicle\",\"game_asset\"]. A subject recipe: humanoid, creature, plant, building, nature, vehicle, environment or prop. Or tools, organic. Or a technique: start, detail, hard_surface, organic, from_reference, printable, game_asset, repair, uv, optimize, verify."),
     ], r#"{"op":"guide","topic":"humanoid"}"#),
-    op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string", "none", "Operation name, or \"selection\" for the face selection syntax.")], r#"{"op":"ops","name":"extrude"}"#),
+    op!("ops", "session", op_ops, reads, "List operations, or describe one in full.", [opt("name", "string|string[]", "none", "Operation name, or \"selection\" for the face selection syntax. A list describes several in one call.")], r#"{"op":"ops","name":"extrude"}"#),
 ];
 
 pub fn ops() -> &'static [OpDef] {

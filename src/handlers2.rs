@@ -648,8 +648,18 @@ pub fn op_review(s: &mut Session, _a: &Args) -> R {
     Ok(guide::review(s))
 }
 
-pub fn op_guide(_s: &mut Session, a: &Args) -> R {
-    match a.str("topic")? {
+pub fn op_guide(s: &mut Session, a: &Args) -> R {
+    if let Some(l) = a.strings("topic")?.filter(|l| l.len() > 1) {
+        let mut out = Vec::new();
+        for t in l {
+            let mut m = serde_json::Map::new();
+            m.insert("topic".into(), json!(t));
+            out.push(op_guide(s, &Args { op: a.op, map: &m })?);
+        }
+        return Ok(json!({"topics": out}));
+    }
+    let one = a.strings("topic")?.and_then(|l| l.into_iter().next());
+    match one.as_deref() {
         None => Ok(json!({
             "topics": guide::TOPICS.iter().map(|t| json!({"topic": t.0, "about": t.1})).collect::<Vec<_>>(),
             "start_here": guide::playbook("start"),
