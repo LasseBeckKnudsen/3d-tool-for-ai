@@ -13,7 +13,7 @@ USAGE
       Run operations from a JSON file or stdin. The input is an array of
       operations, one operation object, or {"ops": [...], "atomic": bool}.
       Batches of more than 12 operations print a short result: full output
-      for checks and renders, one line for each change. --full prints all.
+      for checks and renders, a short form for each change. --full prints all.
       Every batch of 2 or more starts with "at_a_glance": total triangles,
       objects with mesh issues, and how many hints and warnings to read.
   kiln do '<json>' [--project P] [--dir D] [--pretty]
@@ -245,18 +245,20 @@ fn shorten(result: &mut Value) {
         let changes = r.get("op").and_then(|o| o.as_str()).and_then(|n| handlers::OPS.iter().find(|d| d.name == n)).map_or(false, |d| d.mutates);
         let quiet = r.get("hints").and_then(|h| h.as_array()).map_or(true, |h| h.is_empty());
         if changes && quiet && r.get("result").is_some() {
-            let b = &r["result"];
-            let name = r["object"].as_str().or(b["name"].as_str()).unwrap_or("");
-            let size = b["size"].as_array().map(|s| s.iter().map(|x| format!("{}", (x.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0)).collect::<Vec<_>>().join(" x ")).unwrap_or_default();
-            let issues = b["issues"].as_array().filter(|i| !i.is_empty()).map(|i| format!(", issues {}", i.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))).unwrap_or_default();
-            *r = json!(format!("{} {}: {} triangles, size {}{}", r["op"].as_str().unwrap_or(""), name, b["triangles"], size, issues));
+            let b = r["result"].clone();
+            // Short form, still an object with the same keys, so a script reading results does not trip on it.
+            let mut o = json!({"op": r["op"], "object": r["object"].as_str().or(b["name"].as_str()).unwrap_or(""), "ok": true, "triangles": b["triangles"], "size": b["size"]});
+            if b["issues"].as_array().map_or(false, |i| !i.is_empty()) {
+                o["issues"] = b["issues"].clone();
+            }
+            *r = o;
             cut += 1;
         }
     }
     if cut > 0 && failed {
-        result["shortened"] = json!("the error is at the top: \"error\", \"failed_index\" and \"failed_op\". The results before it are cut to one line each");
+        result["shortened"] = json!("the failure is at the top: \"error\", \"failed_index\" and \"failed_op\". The results before it are in short form");
     } else if cut > 0 {
-        result["shortened"] = json!(format!("every operation succeeded (a failure stops the batch and is reported at the top as \"error\"). {cut} results are cut to one line (with any mesh issues at its end); results with hints, checks and renders are complete. Use --full for everything"));
+        result["shortened"] = json!(format!("all operations succeeded. {cut} plain results are in short form (op, object, triangles, size, issues); results with hints, checks and renders are complete, and \"at_a_glance\" lists the pictures. Use --full for everything"));
     }
 }
 

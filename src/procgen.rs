@@ -1307,7 +1307,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
             "round" => (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt(),
             "pointed" => (std::f64::consts::PI * t.powf(0.62)).sin().max(0.0),
             // Two round lobes behind the stem end, widest a quarter of the way along, then a point.
-            "heart" => if t < 0.3 { 0.62 + 0.38 * (t / 0.3 * std::f64::consts::FRAC_PI_2).sin() } else { ((1.0 - t) / 0.7).powf(0.8) },
+            "heart" => if t < 0.3 { 0.62 + 0.38 * (t / 0.3 * std::f64::consts::FRAC_PI_2).sin() } else { ((t - 0.3) / 0.7 * std::f64::consts::FRAC_PI_2).cos().max(0.0).powf(0.8) },
             "blade" => (std::f64::consts::PI * t.powf(0.8)).sin().max(0.0).powf(0.5) * (1.0 - 0.6 * t),
             _ => (std::f64::consts::PI * t).sin().max(0.0).powf(0.75),
         }
@@ -1933,6 +1933,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     }
     // Cracks: V-shaped notches cut into the stone, so the outline is not a convex gem.
     let cracks = a.int_or("cracks", 0)?.clamp(0, 12) as usize;
+    let mut wedges: Vec<Mesh> = Vec::new();
     let big = size.max_element();
     for _ in 0..cracks {
         // A crease across one of the large faces: pick the face by area, among those a viewer sees.
@@ -1970,6 +1971,7 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
                 if let Ok(cut) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
                     if cut.num_faces() >= 4 {
                         m = cut;
+                        wedges.push(wedge);
                     }
                 }
             }
@@ -1990,6 +1992,29 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         p.z -= base;
     }
     let mut m = crate::ops::merge_coplanar(&m, 0.5);
+    // The inside of each crack becomes a dark object of its own, so a crack reads as a dark line, not a pale strip.
+    let mut crack_mesh = Mesh::new();
+    if !wedges.is_empty() {
+        let eps = big * 1e-5;
+        let bvs: Vec<crate::bvh::Bvh> = wedges.iter_mut().map(|w| {
+            for p in &mut w.positions {
+                p.z -= base;
+            }
+            crate::bvh::Bvh::build(w)
+        }).collect();
+        let dark: Vec<bool> = (0..m.num_faces()).map(|f| {
+            let vs = m.face(f);
+            let c = vs.iter().map(|&v| m.positions[v as usize]).sum::<V3>() / vs.len() as f64;
+            bvs.iter().any(|b| b.closest(c).map_or(false, |h| h.dist <= eps))
+        }).collect();
+        if dark.iter().any(|d| *d) && !dark.iter().all(|d| *d) {
+            crack_mesh = m.clone();
+            crack_mesh.retain_faces(|f| dark[f]);
+            crack_mesh.compact();
+            m.retain_faces(|f| !dark[f]);
+            m.compact();
+        }
+    }
     // Moss: the upward faces again, lifted a little, as a separate coloured layer.
     let moss = a.num_or("moss", 0.0)?.clamp(0.0, 1.0);
     let mut moss_mesh = Mesh::new();
@@ -2010,6 +2035,15 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
         "next": "another `seed` gives another stone; `cuts` adds planes, `outline` takes the stone's silhouette from the picture as [x, z] points, `cracks` adds shallow V-shaped creases, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
+    if !crack_mesh.positions.is_empty() {
+        let cn = add_part(s, a, &format!("{name}_cracks"), crack_mesh, [color[0] * 0.38, color[1] * 0.38, color[2] * 0.36], None)?;
+        for n in [&cn, &made] {
+            if let Some(i) = s.scene.index(n) {
+                s.scene.objects[i].1.mat.double_sided = true;
+            }
+        }
+        extra["cracks_object"] = json!(cn);
+    }
     if mossy {
         let mn = add_part(s, a, &format!("{name}_moss"), moss_mesh, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]), None)?;
         if let Some(i) = s.scene.index(&mn) {

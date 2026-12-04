@@ -395,6 +395,28 @@ pub fn review(s: &Session) -> Value {
         None if total_tris > 3000 => add("info", "", format!("the model has {total_tris} triangles and no budget"), "decide what is fair for this asset and set it with {\"op\":\"budget\",\"triangles\":N,\"why\":...}: for a game, triangles that do not change the picture are a loss"),
         _ => {}
     }
+    // Buried parts: an object that sits wholly inside another closed object can never be seen.
+    if objs.len() <= 400 {
+        let mut hulls: Vec<Option<crate::bvh::Bvh>> = objs.iter().map(|_| None).collect();
+        let dir = V3::new(0.577, 0.371, 0.727);
+        for (i, (an, ao)) in objs.iter().enumerate() {
+            let Some((al, ah)) = boxes[i] else { continue };
+            for (j, (bn, bo)) in objs.iter().enumerate() {
+                let Some((bl, bh)) = boxes[j] else { continue };
+                if i == j || bo.mat.opacity < 0.99 || !(al.cmpge(bl).all() && ah.cmple(bh).all()) || bo.mesh.num_triangles() > 20_000 {
+                    continue;
+                }
+                let bv = hulls[j].get_or_insert_with(|| crate::bvh::Bvh::build(&bo.mesh));
+                let n = ao.mesh.positions.len();
+                let stepv = (n / 24).max(1);
+                let inside = n > 0 && ao.mesh.positions.iter().step_by(stepv).all(|p| bv.ray_all(*p, dir).iter().filter(|h| h.0 > 1e-9).count() % 2 == 1);
+                if inside {
+                    add("warning", an, format!("'{an}' sits entirely inside '{bn}', so it cannot be seen from any side"), "move it out until it shows (toward the front is -y), make it larger than the part it sits on, or delete it");
+                    break;
+                }
+            }
+        }
+    }
     // Built in the picture plane: the whole model shallow, or many thin parts all facing the same way.
     if let Some((lo, hi)) = scene {
         let d = hi - lo;

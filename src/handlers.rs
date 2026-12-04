@@ -1073,6 +1073,7 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
         return Err(err("E_PARAM", "boolean: an object cannot be its own tool"));
     }
     let mut m = s.mesh(name)?.clone();
+    let orig = m.clone();
     let before = m.signed_volume().abs();
     for t in &tools {
         m = boolean::boolean(&m, s.mesh(t)?, mode).map_err(|e| err("E_GEOMETRY", format!("boolean with '{t}': {e}")))?;
@@ -1086,6 +1087,46 @@ fn op_boolean(s: &mut Session, a: &Args) -> R {
     }
     if a.bool_or("ngons", true)? {
         m = mo::merge_coplanar(&m, 0.5);
+    }
+    // Face names: faces that lie on a tool's surface take that tool's name ("hole", or "hole.side" when the
+    // tool's own faces were named); the rest keep the name they had on the target.
+    {
+        let scale = orig.bbox().map_or(1.0, |(l, h)| (h - l).length()).max(1e-9);
+        let eps = scale * 1e-5;
+        let ob = crate::bvh::Bvh::build(&orig);
+        let tb: Vec<(String, Mesh, crate::bvh::Bvh)> = tools.iter().filter_map(|t| s.mesh(t).ok().map(|tm| (t.clone(), tm.clone(), crate::bvh::Bvh::build(tm)))).collect();
+        let tag_of = |mesh: &Mesh, f: usize| -> Option<String> {
+            mesh.face_tag.get(f).filter(|t| **t != 0 && mesh.face_tag.len() == mesh.num_faces()).and_then(|t| mesh.tag_names.get(*t as usize - 1).cloned())
+        };
+        let mut names: Vec<Option<String>> = Vec::with_capacity(m.num_faces());
+        for f in 0..m.num_faces() {
+            let vs = m.face(f);
+            let c = vs.iter().map(|&v| m.positions[v as usize]).sum::<V3>() / vs.len() as f64;
+            let oh = ob.closest(c);
+            let od = oh.as_ref().map_or(f64::MAX, |h| h.dist);
+            let mut pick: Option<String> = None;
+            if od > eps {
+                for (tn, tm, bv) in &tb {
+                    if let Some(h) = bv.closest(c).filter(|h| h.dist <= eps) {
+                        pick = Some(match tag_of(tm, bv.face[h.tri as usize] as usize) {
+                            Some(sub) => format!("{tn}.{sub}"),
+                            None => tn.clone(),
+                        });
+                        break;
+                    }
+                }
+            }
+            names.push(pick.or_else(|| oh.and_then(|h| tag_of(&orig, ob.face[h.tri as usize] as usize))));
+        }
+        m.face_tag.clear();
+        m.tag_names.clear();
+        for (f, n) in names.iter().enumerate() {
+            if let Some(n) = n {
+                let mut sel = vec![false; m.num_faces()];
+                sel[f] = true;
+                m.tag_faces(&sel, n);
+            }
+        }
     }
     let after = m.signed_volume().abs();
     let mut extra = json!({"volume_before": (before * 1e6).round() / 1e6, "volume_after": (after * 1e6).round() / 1e6});
@@ -1954,7 +1995,7 @@ pub static OPS: &[OpDef] = &[
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. Only for boulders that are clearly several separate masses; it has lost to the plain stone in blind comparisons, so render it beside the plain one and keep it only if it is clearly closer to the picture."),
-        opt("cracks", "integer", "0", "Cracks across the large visible faces: each a narrow, sharp V groove with a kink, cut into the solid (about 55 triangles each, still one closed solid). 2 to 4 when the picture shows a cracked or fractured boulder."),
+        opt("cracks", "integer", "0", "Cracks across the large visible faces: each a narrow, sharp V groove with a kink, cut into the stone, its inside a dark object NAME_cracks so it reads as a dark line (about 55 triangles each). 2 to 4 when the picture shows a cracked or fractured boulder."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
@@ -2529,4 +2570,4 @@ pub fn describe(name: Option<&str>) -> Result<Value, String> {
 }
 
 pub const START: &str = "HOW TO START\n  These models are for games: decide a fair triangle budget for the asset and record it with {\"op\":\"budget\",\"triangles\":N,\"why\":\"...\"}, then measure against it. Extra triangles must show clearly in the render, or they are a loss.\n  FIRST decide what kind of subject it is, because the start differs:\n  - A character or creature seen from the front: start with {\"op\":\"blockout\",\"image\":\"ref.jpg\",\"height\":1.7}. It builds a base body from the picture's skeleton (editable limbs) and lists the parts with sizes. Correct its depth, then build on it.\n  - Anything else (building, vehicle, weapon, prop, toy, plant, rock) or any picture at a three-quarter angle: do NOT use blockout. Read the proportions off the picture yourself, write the main parts down with their sizes, and build them directly: side or front outlines as `prism` (axis x or y), round parts as `lathe`, the subject's generator where one fits. `segment` lists a picture's colour regions with pixel boxes if you want measurements.\n  Match the picture's STYLE: faceted low-poly stays faceted (few sides, flat shading, raw `mesh` or `hull`), a toy stays crisp and hard, a cartoon stays chunky. Soft tools (skin, fuse, strands, sculpt) are for soft subjects only.\n  Boxes, spheres and cylinders are for blocking out only. Before export every visible part needs real form:\n  an outline (prism, lathe, tube radii, trace), bevels, taper/bend/twist, subdivide + sculpt, displace, inset + extrude.\n  Parts that are one thing in real life (limbs on a body, branches on a trunk) should be one skin: fuse previews it before and after.\n  The detail ladder: {\"op\":\"guide\",\"topic\":\"detail\"}\n  RECIPE FOR YOUR SUBJECT (read one before building): {\"op\":\"guide\",\"topic\":\"humanoid\"} | creature | plant | building | nature | vehicle | environment | prop\n  GENERATORS: tree (trunk, branches, leaves from crown volumes), facade (wall with windows and door cut in), roof (six forms, tile courses), strands (hair, grass, fur), skin (one body from a skeleton), loft (one surface through cross-sections). Start with these, not with boxes.\n  WHICH TOOL WHEN: {\"op\":\"guide\",\"topic\":\"tools\"}   SOFT OR IRREGULAR SHAPES: {\"op\":\"guide\",\"topic\":\"organic\"}";
-pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Camera angles: azimuth 0 is that front view, and a positive azimuth moves the camera toward +X (azimuth 90 looks at the right side from +X, 180 is the back, -90 the left side); elevation raises the camera. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y. Units are unitless (treat as metres). Angles are degrees. `export` writes GLB Y-up, as that format requires, with no action needed: keep modelling Z-up. Wherever an operation takes `objects`, a name ending in * matches every object starting that way and [\"*\"] is all objects. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";
+pub const CONVENTIONS: &str = "Z is up, right-handed. The front of a model faces -Y: the front view has the camera at -Y looking toward +Y, with +X on the right of the picture. Camera angles: azimuth 0 is that front view, and a positive azimuth moves the camera toward +X (azimuth 90 looks at the right side from +X, 180 is the back, -90 the left side); elevation raises the camera. Rotations are degrees about X, then Y, then Z; [0,0,90] takes +X to +Y (a quarter turn counter-clockwise seen from above); [90,0,0] takes +Y to +Z (the back edge lifts, the top tips toward the front); [0,90,0] takes +Z to +X (the top tips toward the right). Units are unitless (treat as metres). Angles are degrees. `export` writes GLB Y-up, as that format requires, with no action needed: keep modelling Z-up. Wherever an operation takes `objects`, a name ending in * matches every object starting that way and [\"*\"] is all objects. Every operation is a JSON object {\"op\": name, ...params}. Objects are addressed by unique name. There is no selection, mode or active object: each operation names its target and its faces. Every change returns a health summary (size, watertight, issues), and unknown or misspelt parameters are errors.";
