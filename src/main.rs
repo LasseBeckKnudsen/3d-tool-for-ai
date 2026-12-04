@@ -14,7 +14,7 @@ USAGE
       operations, one operation object, or {"ops": [...], "atomic": bool}.
       Batches of more than 12 operations print a short result: full output
       for checks and renders, one line for each change. --full prints all.
-      Every batch of 4 or more starts with "at_a_glance": total triangles,
+      Every batch of 2 or more starts with "at_a_glance": total triangles,
       objects with mesh issues, and how many hints and warnings to read.
   kiln do '<json>' [--project P] [--dir D] [--pretty]
       Run operations given inline.
@@ -136,6 +136,11 @@ fn open_session(c: &Cli) -> Result<Session, String> {
     let dir = c.dir.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let mut s = Session::new(dir);
     if let Some(p) = &c.project {
+        // Pictures without a path collect beside the project file, named after it.
+        let stem = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "kiln".into());
+        s.render_dir = Some(p.parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")).join(format!("{stem}_renders")));
+    }
+    if let Some(p) = &c.project {
         if p.exists() {
             let text = std::fs::read_to_string(p).map_err(|e| format!("cannot read project {}: {e}", p.display()))?;
             let v: Value = serde_json::from_str(&text).map_err(|e| format!("project {} is not valid JSON: {e}", p.display()))?;
@@ -181,7 +186,7 @@ fn run_ops(c: &Cli, input: &str) -> ExitCode {
     };
     let mut result = s.run_batch(&ops, atomic);
     // The numbers an agent looks for after a batch, in one place at the top of the output.
-    if ops.len() > 3 && result["ok"] == json!(true) {
+    if ops.len() > 1 && result["ok"] == json!(true) {
         let mut issues = serde_json::Map::new();
         let (mut hints, mut warnings) = (0, 0);
         for r in result["results"].as_array().into_iter().flatten() {

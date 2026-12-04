@@ -310,7 +310,15 @@ fn op_lathe(s: &mut Session, a: &Args) -> R {
     if closed && pts.len() < 3 {
         return Err(err("E_PARAM", "lathe: a closed profile needs at least 3 points"));
     }
-    create(s, a, "lathe", prim::lathe(&pts, seg, a.num_or("angle", 360.0)?, a.bool_or("caps", true)?, closed))
+    let mut m = prim::lathe(&pts, seg, a.num_or("angle", 360.0)?, a.bool_or("caps", true)?, closed);
+    // Lying down: the profile's z runs along x or y instead (barrels, axles, wheels on their axle, scopes).
+    match a.str("axis")?.unwrap_or("z") {
+        "z" => {}
+        "x" => m.positions.iter_mut().for_each(|p| *p = V3::new(p.z, p.y, -p.x)),
+        "y" => m.positions.iter_mut().for_each(|p| *p = V3::new(p.x, p.z, -p.y)),
+        o => return Err(err("E_PARAM", format!("lathe: 'axis' is x, y or z, got \"{o}\""))),
+    }
+    create(s, a, "lathe", m)
 }
 fn op_tube(s: &mut Session, a: &Args) -> R {
     let mut path = points3(a, "path")?;
@@ -1704,9 +1712,10 @@ pub static OPS: &[OpDef] = &[
         opt("height", "number", "1", "Extrusion length along the axis."),
         opt("axis", "x | y | z", "z", "Direction of the extrusion; the outline is drawn in the plane across it (z: [x,y], y: [x,z], x: [y,z]). Along z the solid stands on the plane, from 0 up to `height`. Along x or y it is centred on the plane, half of `height` to each side, so a side profile of a car body or a gun comes out symmetric about its middle."),
     ], r#"{"op":"prism","name":"bracket","points":[[0,0],[2,0],[2,0.3],[0.3,0.3],[0.3,1.5],[0,1.5]],"height":0.5}"#),
-    op!("lathe", "create", op_lathe, creates, "Revolve a profile around the Z axis: vases, bottles, wheels, knobs, bowls.", [
+    op!("lathe", "create", op_lathe, creates, "Revolve a profile around an axis (Z unless `axis` says otherwise): vases, bottles, wheels, knobs, bowls, barrels.", [
         req("profile", "[[radius,z],...]", "Profile points from bottom to top as [radius, z]. A radius of 0 puts the point on the axis and closes that end. To make a hollow vessel, trace the outside up and the inside back down and end on the axis, e.g. a pot: [[0,0],[0.3,0],[0.45,0.6],[0.5,0.7],[0.4,0.7],[0.27,0.08],[0,0.08]]. Never let the profile cross itself."),
         opt("segments", "integer", "20", "Divisions around the axis."),
+        opt("axis", "x | y | z", "z", "The axis the profile turns about. With x or y the shape lies down and the profile's second number runs along that axis: a rifle barrel along x is \"axis\":\"x\" with the profile as [radius, x]; a wheel on its axle is \"axis\":\"y\"."),
         opt("angle", "number", "360", "Sweep in degrees. Less than 360 makes a wedge with closed cut faces."),
         opt("caps", "boolean", "true", "Close open ends with flat discs. A profile that ends off the axis is capped there, giving a solid."),
         opt("closed", "boolean", "false", "Join the last profile point back to the first. Use it for rings, washers and pipes: a closed outline that does not touch the axis."),
@@ -1784,10 +1793,11 @@ pub static OPS: &[OpDef] = &[
     op!("tree", "create", crate::procgen::op_tree, creates, "A whole tree from a few numbers: trunk, branching that fills the crown volumes you give, roots, and leaves on the twigs. Branches grow by space colonisation (they compete for the space in the crown, like real trees), their thickness follows the pipe model (a branch is as thick as its children together), leaves are turned by the golden angle. Makes NAME (wood) and NAME_leaves. Bushes, shrubs and bare winter trees too.", [
         opt("style", "string", "realistic", "\"stylised\" for game and concept art: a fat crooked trunk, few thick branches, strong roots, everything fused into one smooth skin, and a small number of big leaves. \"realistic\": slender branching with many small leaves. The style sets the defaults of the parameters below; any of them can still be given."),
         opt("tiers", "integer", "4", "With foliage \"tiers\": number of stacked cones."),
-        opt("points", "integer", "7", "With foliage \"tiers\": star points round each tier's rim."),
-        opt("width", "number", "0.3 x height", "With foliage \"tiers\": radius of the lowest tier; the top tier is about a third of it."),
-        opt("droop", "number", "0.25", "With foliage \"tiers\": how far the rim points hang below the tier, as a share of its radius."),
-        opt("notch", "number", "0.3", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
+        opt("points", "integer", "6", "With foliage \"tiers\": star points round each tier's rim."),
+        opt("width", "number", "0.27 x height", "With foliage \"tiers\": radius of the lowest tier; the top tier is about half of it."),
+        opt("two_tone", "boolean", "true", "With foliage \"tiers\": scattered facets in a second, yellower green (object NAME_leaves_2), the low-poly look."),
+        opt("droop", "number", "0.14", "With foliage \"tiers\": how far the rim points hang below the tier, as a share of its radius."),
+        opt("notch", "number", "0.2", "With foliage \"tiers\": how deep the rim is cut in between the points, 0 (round) to 0.8 (spiky)."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
         opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes; each brings two small rim clumps and costs about 165 triangles in all (`max_triangles` limits only the wood). The clumps fill each `crown` ellipsoid out to its surface, lighter green in the upper part of the whole crown and darker below."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
@@ -1863,7 +1873,7 @@ pub static OPS: &[OpDef] = &[
     ], r#"{"op":"facade","name":"front","width":4,"height":2.6,"bays":3,"door":1,"arch":1,"shutters":true}"#),
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
         opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
-        opt("face_toward", "vec3", "none", "Roll every blade about its length so its upper face leans toward this direction: [0,-1,0.3] shows the broad faces to the front camera, as a drawn plant does. Without it the faces look up and outward, and leaves at the sides show edge-on from the front."),
+        opt("face_toward", "vec3", "none", "Roll every blade about its length so its upper face leans toward this direction: [0,-1,0.3] shows the broad faces to the front camera, as a drawn plant does. Blades that would point straight at that side hang down instead of showing end-on. With `leaf_at` this is on by default toward the front and up ([0,-1,0.9]), so the leaves read from the front and still have depth from the side; [0,0,0] turns it off, and then the faces look up and outward."),
         opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
         opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
@@ -2212,7 +2222,7 @@ pub static OPS: &[OpDef] = &[
         opt("beside", "string", "none", "Reference image to place to the left of the views, so one picture shows the target and the model together."),
         opt("dimensions", "boolean", "false", "Draw the overall width and height with their values on the axis-aligned views."),
         opt("labels", "boolean", "true", "Draw view names and the size caption. Off by default in silhouette mode, so the picture can be used as a reference image."),
-        opt("path", "string", "auto", "Output PNG path, relative to --dir (or the current folder). When omitted the picture is numbered into a `kiln_renders` folder there; the result gives its path."),
+        opt("path", "string", "auto", "Output PNG path, relative to --dir (or the current folder). When omitted the picture is numbered into a `<project>_renders` folder beside the project file (`kiln_renders` without one); the result gives its path."),
     ], r#"{"op":"render","views":["iso","front"],"wireframe":true}"#),
     op!("review", "verify", h2::op_review, reads, "Critique the whole scene before export: mesh issues, parts that float or overlap without being fused, thin walls, tiny or oddly dense objects, missing UVs, failed spec checks. Each finding has a suggested fix.", [], r#"{"op":"review"}"#),
     op!("budget", "verify", crate::budget::op_budget, mutates, "Record the triangle budget you judge fair for this model, then measure against it: each object's share of the triangles next to its share of the visible surface. You choose the number from the task (what the asset is, size on screen, copies per scene, outline complexity, the brief); with no budget set it returns typical ranges as a reference. Every batch then reports the total against it. Revise it with a reason when a render justifies it. `fit` reduces the parts that are heavy for their size.", [
@@ -2276,6 +2286,15 @@ pub static OPS: &[OpDef] = &[
         opt("size", "integer", "768", "Image size in pixels."),
         opt("path", "string", "auto", "Output PNG path."),
     ], r#"{"op":"uv_layout","object":"crate"}"#),
+    op!("zoom", "verify", h3::op_zoom, reads, "Enlarge a reference picture, or one part of it, with a ruler grid in model units drawn over it, so positions and sizes can be read off instead of guessed: the corners of a rifle's stock, where a window sits, how wide a tier is. The first call shows the whole subject; later calls zoom in on one part with `box`. Look at the written picture.", [
+        req("image", "string", "PNG or JPEG with the subject on a plain or transparent background."),
+        opt("height", "number", "1", "Height of the whole subject in model units; the ruler is at this scale. For a long object seen from the side, give the height that makes its length what you want (the result reports the subject's x range)."),
+        opt("box", "[x0,z0,x1,z1]", "the whole subject", "The part to enlarge, in model units: x is 0 at the middle of the subject, z is 0 at its lowest point."),
+        opt("grid", "number", "auto", "Spacing of the ruler lines in model units; by default about ten lines across."),
+        opt("size", "integer", "1100", "Longer side of the written picture in pixels."),
+        opt("threshold", "number", "40", "Background separation, as in `trace`."),
+        opt("path", "string", "auto", "Where to write the picture."),
+    ], r#"{"op":"zoom","image":"refs/rifle.jpg","height":0.3,"box":[-0.1,0,0.15,0.2]}"#),
     op!("segment", "verify", h3::op_segment, reads, "Split a reference image into its areas of similar colour (hair, shirt, belt, wheels) and report each area's colour, position and size in model units, with a numbered map image. Tells you what parts the subject has and where, before modelling them.", [
         req("image", "string", "PNG or JPEG with the subject on a plain or transparent background."),
         opt("colors", "integer", "6", "How many distinct colours to look for (2 to 24). More splits finer."),
@@ -2419,7 +2438,7 @@ pub fn describe_text(names: &[String]) -> Result<String, String> {
             }
         }
         if d.creates {
-            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, Y, Z, applied first), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism stands from 0 to `height` along z, or is centred on its plane along x or y; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
+            let _ = writeln!(out, "  plus the shared create parameters: name, color, replace (overwrite a same-named object), rotate (degrees about X, then Y, then Z, applied first; right-handed, so [0,0,90] turns +X to +Y, [90,0,0] tips +Y up to +Z and [0,90,0] lays +Z over to +X), at (where the shape's own origin goes) and anchor, which says what `at` refers to: \"origin\" (default) keeps the shape's native origin, so box, sphere and cylinder are centred on `at` but a lathe keeps its profile's z values, a torus its ring centre, and a prism stands from 0 to `height` along z, or is centred on its plane along x or y; \"center\" puts the bounding-box centre on `at`; \"bottom\" rests the lowest point on `at`, centred in X and Y; \"top\", \"left\" (-X), \"right\" (+X), \"front\" (-Y) and \"back\" (+Y) put the middle of that side on `at`");
         }
         let _ = writeln!(out, "  example: {}\n", d.example);
     }

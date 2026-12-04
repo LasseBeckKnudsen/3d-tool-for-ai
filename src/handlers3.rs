@@ -375,6 +375,80 @@ fn load_regions(s: &Session, a: &Args) -> Result<(imgcmp::Picture, imgcmp::Mask,
     Ok((pic, mask, rg))
 }
 
+/// Enlarge part of a reference picture with a ruled grid in model units, to read positions off it.
+pub fn op_zoom(s: &mut Session, a: &Args) -> R {
+    let p = s.resolve(a.str_req("image")?);
+    let data = std::fs::read(&p).map_err(|e| err("E_IO", format!("zoom: cannot read {}: {e}", p.display())))?;
+    let pic = imgcmp::load(&data).map_err(|e| err("E_IO", format!("zoom: {e}")))?;
+    let mask = imgcmp::mask(&pic, a.num_or("threshold", 40.0)?.clamp(1.0, 400.0));
+    let height = a.pos("height", 1.0)?;
+    let fr = Frame::of(&mask, height).ok_or_else(|| err("E_GEOMETRY", "zoom: no subject found in the image").hint("use an image with the subject on a plain or transparent background; adjust \"threshold\""))?;
+    let (bx0, by0, bx1, by1) = mask.bbox().unwrap();
+    // The window in model units: [x0, z0, x1, z1]; the whole subject with a margin when not given.
+    let (x0, z0, x1, z1) = match a.get("box") {
+        Some(v) => {
+            let c: Vec<f64> = v.as_array().map(|l| l.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+            if c.len() != 4 || c[2] <= c[0] || c[3] <= c[1] {
+                return Err(err("E_PARAM", "zoom: 'box' is [x0, z0, x1, z1] in model units with x0 < x1 and z0 < z1").hint("x is 0 at the middle of the subject, z is 0 at its lowest point; run zoom without 'box' first to see the whole subject with its grid"));
+            }
+            (c[0], c[1], c[2], c[3])
+        }
+        None => {
+            let m = height * 0.04;
+            (fr.x(bx0 as f64) - m, fr.z(by1 as f64) - m, fr.x(bx1 as f64) + m, fr.z(by0 as f64) + m)
+        }
+    };
+    let size = a.int_or("size", 1100)?.clamp(200, 2400) as f64;
+    let k = size / (x1 - x0).max(z1 - z0);
+    let (w, h) = (((x1 - x0) * k).round().max(8.0) as u32, ((z1 - z0) * k).round().max(8.0) as u32);
+    let (ml, mb) = (64i32, 26i32);
+    let mut img = crate::render::Image::new(w + ml as u32, h + mb as u32, [255, 255, 255]);
+    for py in 0..h {
+        for px in 0..w {
+            let (mx, mz) = (x0 + (px as f64 + 0.5) / k, z1 - (py as f64 + 0.5) / k);
+            let (sx, sy) = (fr.cx + mx / fr.s, fr.y1 - mz / fr.s);
+            let c = if sx >= 0.0 && sy >= 0.0 && (sx as usize) < pic.w && (sy as usize) < pic.h { let q = pic.px[sy as usize * pic.w + sx as usize]; [q[0], q[1], q[2]] } else { [225, 225, 225] };
+            img.put(px as i32 + ml, py as i32, c);
+        }
+    }
+    let step = match a.num("grid")? {
+        Some(g) if g > 0.0 => g,
+        _ => {
+            let raw = (x1 - x0).max(z1 - z0) / 10.0;
+            let mag = 10f64.powf(raw.log10().floor());
+            [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|v| *v >= raw).unwrap_or(mag * 10.0)
+        }
+    };
+    let dec = if step >= 1.0 { 0 } else { (-step.log10() - 1e-9).ceil() as usize };
+    let clean = |v: f64| if v.abs() < step * 0.01 { 0.0 } else { v };
+    let ink = [225u8, 30, 60];
+    let mut gx = (x0 / step).ceil() * step;
+    while gx <= x1 {
+        let px = ((gx - x0) * k) as i32 + ml;
+        for py in (0..h as i32).step_by(if gx.abs() < step * 0.01 { 1 } else { 3 }) {
+            img.put(px, py, ink);
+        }
+        img.text(px - 14, h as i32 + 8, &format!("{:.*}", dec, clean(gx)), 2, [0, 0, 0]);
+        gx += step;
+    }
+    let mut gz = (z0 / step).ceil() * step;
+    while gz <= z1 {
+        let py = ((z1 - gz) * k) as i32;
+        for px in (0..w as i32).step_by(if gz.abs() < step * 0.01 { 1 } else { 3 }) {
+            img.put(px + ml, py, ink);
+        }
+        img.text(4, py - 6, &format!("{:.*}", dec, clean(gz)), 2, [0, 0, 0]);
+        gz += step;
+    }
+    let (path, bytes) = write_png(s, a, &img)?;
+    Ok(json!({
+        "op": "zoom", "path": path, "bytes": bytes, "box": [r4(x0), r4(z0), r4(x1), r4(z1)], "grid": step, "height": height,
+        "subject": {"x": [r4(fr.x(bx0 as f64)), r4(fr.x(bx1 as f64))], "z": [0.0, r4(height)]},
+        "how_to_read": "look at the picture: the dotted lines are a ruler in model units, x across (0 at the middle of the subject, solid line) and z up (0 at its lowest point), numbered along the bottom and the left. Read each part's corners off the lines and use them as [x, z] points in `prism` with axis y, `tube` paths, `lathe` profiles or `at`. For a side view of a long object the picture's x is the model's length",
+        "next": "zoom again with \"box\": [x0, z0, x1, z1] around one part for a finer ruler",
+    }))
+}
+
 pub fn op_segment(s: &mut Session, a: &Args) -> R {
     let (_pic, mask, rg) = load_regions(s, a)?;
     let height = a.pos("height", 1.0)?;

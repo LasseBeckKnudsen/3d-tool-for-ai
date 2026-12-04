@@ -77,6 +77,8 @@ pub struct Session {
     /// Relative paths in import, export and render resolve against this directory.
     pub base_dir: PathBuf,
     render_counter: u32,
+    /// Where pictures without a path go; beside the project file when there is one.
+    pub render_dir: Option<PathBuf>,
     /// Named scene snapshots (`checkpoint` / `restore`).
     pub checkpoints: Vec<(String, Scene)>,
     /// Issue codes last reported per object, used to tell an agent what a step broke.
@@ -257,7 +259,7 @@ pub fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option
 
 impl Session {
     pub fn new(base_dir: PathBuf) -> Self {
-        Session { scene: Scene::default(), log: Vec::new(), history: Vec::new(), base_dir, render_counter: 0, checkpoints: Vec::new(), health: RefCell::new(HashMap::new()) }
+        Session { scene: Scene::default(), log: Vec::new(), history: Vec::new(), base_dir, render_counter: 0, render_dir: None, checkpoints: Vec::new(), health: RefCell::new(HashMap::new()) }
     }
 
     pub fn resolve(&self, path: &str) -> PathBuf {
@@ -279,7 +281,7 @@ impl Session {
 
     pub fn next_render_path(&mut self) -> PathBuf {
         // Pictures without a path collect in one folder beside the work, not loose in it.
-        let dir = self.base_dir.join("kiln_renders");
+        let dir = self.render_dir.clone().unwrap_or_else(|| self.base_dir.join("kiln_renders"));
         let dir = if std::fs::create_dir_all(&dir).is_ok() { dir } else { self.base_dir.clone() };
         // Every call is its own process, so number past the files already there.
         loop {

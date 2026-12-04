@@ -92,18 +92,19 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     if a.str("foliage")? == Some("tiers") {
         // Low-poly conifer: stacked star-shaped cones whose rim points droop, each turned differently, on a short trunk.
         let tiers = a.int_or("tiers", 4)?.clamp(1, 12) as usize;
-        let pts = a.int_or("points", 7)?.clamp(3, 16) as usize;
-        let width = a.pos("width", h * 0.3)?;
-        let trunk_h = a.num_or("trunk_height", h * 0.14)?.clamp(0.0, h * 0.8);
+        let pts = a.int_or("points", 6)?.clamp(3, 16) as usize;
+        let width = a.pos("width", h * 0.27)?;
+        let trunk_h = a.num_or("trunk_height", h * 0.17)?.clamp(0.0, h * 0.8);
         let trunk_r = a.pos("trunk_radius", h * 0.04)?;
-        let droop = a.num_or("droop", 0.25)?.clamp(0.0, 1.0);
-        let notch = a.num_or("notch", 0.3)?.clamp(0.0, 0.8);
-        let mut leaves = Mesh::new();
+        let droop = a.num_or("droop", 0.14)?.clamp(0.0, 1.0);
+        let notch = a.num_or("notch", 0.2)?.clamp(0.0, 0.8);
+        let (mut leaves, mut light) = (Mesh::new(), Mesh::new());
+        let two_tone = a.bool_or("two_tone", true)?;
         let span = h - trunk_h;
         let step = span / (tiers as f64 + 0.55);
         for i in 0..tiers {
             let f = if tiers == 1 { 0.0 } else { i as f64 / (tiers - 1) as f64 };
-            let r = width * (1.0 - 0.68 * f) * rng.range(0.93, 1.07);
+            let r = width * (1.0 - 0.52 * f) * rng.range(0.93, 1.07);
             let zb = trunk_h + step * i as f64;
             let zt = if i + 1 == tiers { h } else { zb + step * 1.7 };
             let turn = rng.range(0.0, 6.283);
@@ -115,13 +116,22 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
                 let ang = turn + k as f64 * std::f64::consts::TAU / n as f64;
                 let tip = k % 2 == 0;
                 let rr = if tip { r * rng.range(0.9, 1.08) } else { r * (1.0 - notch) };
-                let z = if tip { zb - r * droop * rng.range(0.7, 1.2) } else { zb + r * 0.1 };
+                let z = if tip { zb - r * droop * rng.range(0.8, 1.15) } else { zb + r * 0.1 };
                 leaves.add_vert(V3::new(rr * ang.cos(), rr * ang.sin(), z));
             }
             for k in 0..n {
                 let (p, q) = (b + 2 + k, b + 2 + (k + 1) % n);
-                leaves.push_face(&[b, p, q]);
                 leaves.push_face(&[b + 1, q, p]);
+                if two_tone && rng.range(0.0, 1.0) < 0.42 {
+                    // Some facets in a second green: the faceted look without relying on lighting.
+                    let lb = light.positions.len() as u32;
+                    for v in [b, p, q] {
+                        light.add_vert(leaves.positions[v as usize]);
+                    }
+                    light.push_face(&[lb, lb + 1, lb + 2]);
+                } else {
+                    leaves.push_face(&[b, p, q]);
+                }
             }
         }
         let mut names = Vec::new();
@@ -133,9 +143,22 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
             }
             names.push(add_part(s, a, &name, t, a.color("color")?.unwrap_or([0.33, 0.22, 0.14]), None)?);
         }
-        let tris = leaves.num_triangles();
+        let tris = leaves.num_triangles() + light.num_triangles();
         let ln = if names.is_empty() { name.clone() } else { format!("{name}_leaves") };
-        names.push(add_part(s, a, &ln, leaves, a.color("leaf_color")?.unwrap_or([0.22, 0.42, 0.2]), None)?);
+        let lc = a.color("leaf_color")?.unwrap_or([0.2, 0.38, 0.2]);
+        let made_l = add_part(s, a, &ln, leaves, lc, None)?;
+        if two_tone {
+            // Both tones are open on their own and close each other: draw them two-sided.
+            if let Some(i) = s.scene.index(&made_l) {
+                s.scene.objects[i].1.mat.double_sided = true;
+            }
+            let l2 = add_part(s, a, &format!("{name}_leaves_2"), light, [(lc[0] * 1.5 + 0.12).min(1.0), (lc[1] * 1.2 + 0.05).min(1.0), lc[2] * 0.9], None)?;
+            if let Some(i) = s.scene.index(&l2) {
+                s.scene.objects[i].1.mat.double_sided = true;
+            }
+            names.push(l2);
+        }
+        names.push(made_l);
         let first = names[0].clone();
         return done(s, a, &first, json!({"parts": names, "foliage_triangles": tris,
             "next": "flat shaded on purpose. `tiers`, `points` (star points per tier), `width`, `droop` (how far the rim points hang) and `notch` (how deep the rim is cut between points) set the look; another `seed` turns and varies the tiers. A second green on some faces: `color` with `faces` and `as`"}));
@@ -1251,7 +1274,12 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     let soil_z = pot_h * 0.9;
     let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
     let stem_sides = a.int_or("stem_segments", 4)?.clamp(3, 12) as u32;
-    let face_toward = a.vec3("face_toward")?.filter(|v| v.length() > 1e-9).map(|v| v.normalize());
+    // Leaves placed from a front picture show their faces to the front unless told otherwise ([0,0,0] turns it off).
+    let face_toward = match a.vec3("face_toward")? {
+        Some(v) => Some(v).filter(|v| v.length() > 1e-9).map(|v| v.normalize()),
+        None if placed.is_some() => Some(V3::new(0.0, -1.0, 0.9).normalize()),
+        None => None,
+    };
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
         let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
@@ -1265,7 +1293,15 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         let o = if o.length() > 1e-6 { o.normalize() } else { out };
         // Blade: a spine with a rim on each side; folded along the spine, drooping toward the tip. It points away from the plant's axis.
         let pitch = (leaf_pitch + rng.range(-8.0, 8.0) + 25.0 * (1.0 - f)).to_radians();
-        let d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        let mut d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
+        if let Some(ft) = face_toward {
+            // A blade that would point at the viewer is seen end-on: swing it sideways and let it hang instead.
+            let fh = V3::new(ft.x, ft.y, 0.0).normalize_or_zero();
+            let along = d.dot(fh);
+            if along.abs() > 0.2 {
+                d = (d - fh * along * 0.85 - V3::Z * along.abs() * 0.55).normalize_or_zero();
+            }
+        }
         let tip = c - d * len * 0.5 + V3::Z * droop * len * 0.125;
         let b0 = o * pot_r.min(h * 0.2) * 0.2 + V3::Z * soil_z;
         // The stem: up out of the soil, then over to the blade, as one even arch.
