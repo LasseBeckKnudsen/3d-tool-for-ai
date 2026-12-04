@@ -347,6 +347,7 @@ pub fn op_humanoid(s: &mut Session, a: &Args) -> R {
     if let Some(o) = v.as_object_mut() {
         o.remove("swallowed");
     }
+    v["op"] = json!("humanoid");
     v["humanoid"] = json!({
         "base": base,
         "style": t["style"],

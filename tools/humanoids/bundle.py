@@ -22,8 +22,6 @@ T = [
  ('brute', 'orc_brute', 'stylised', 'brute: big hunched head, massive arms and hands, short legs', QU, 'Orc brute, weapon left out'),
  ('hunched_zombie', 'zombie', 'stylised', 'cartoon zombie: big head, long dangling arms', QU, 'Zombie, eyelids left out'),
  ('creature_biped', 'yeti', 'stylised', 'big furry biped: wide body, long thick arms, small legs', QU, 'Yeti'),
- ('blocky_male', 'mini_male_a', 'blocky', 'toy figure: big boxy head, arms straight out', KE, 'character-male-a'),
- ('blocky_female', 'mini_female_a', 'blocky', 'toy figure: big head with hair volume, arms straight out', KE, 'character-female-a'),
 ]
 out = []
 for name, fit, style, desc, src, detail in T:
