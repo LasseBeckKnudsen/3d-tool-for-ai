@@ -361,7 +361,13 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
         }
         path = next;
     }
-    let seg = a.int_or("segments", 10)?.clamp(3, 512);
+    // Ribs: lengthwise ridges round the tube that follow it through every bend (cactus, column flutes, pumpkin).
+    let ribs = a.int_or("ribs", 0)?.clamp(0, 64) as u32;
+    let rib_depth = a.num_or("rib_depth", 0.12)?.clamp(-0.6, 0.6);
+    let seg = a.int_or("segments", if ribs > 0 { ribs * 2 } else { 10 })?.clamp(3, 512);
+    if ribs > 0 && seg % ribs != 0 {
+        return Err(err("E_PARAM", format!("tube: with {ribs} ribs, 'segments' must be a multiple of {ribs} ({} gives sharp ridges, {} rounder ones)", ribs * 2, ribs * 4)));
+    }
     guard("tube", path.len() * seg as usize)?;
     let radius = a.pos("radius", 0.1)?;
     let radii: Vec<f64> = match a.get("radii") {
@@ -411,7 +417,20 @@ fn op_tube(s: &mut Session, a: &Args) -> R {
             tight += 1;
         }
     }
-    let mut v = create(s, a, "tube", prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide))?;
+    let mut mesh = prim::tube_flat(&path, &radii, seg, closed, a.bool_or("caps", true)?, flat, wide);
+    if ribs > 0 {
+        let rmax = radii.iter().cloned().fold(0.0, f64::max).max(1e-12);
+        for (i, c) in path.iter().enumerate() {
+            // Fade the ribs out where the tube closes to a tip, so a dome does not fold.
+            let fade = (radii[i.min(radii.len() - 1)] / rmax * 1.6).min(1.0);
+            for k in 0..seg {
+                let p = &mut mesh.positions[(i as u32 * seg + k) as usize];
+                let f = 1.0 + rib_depth * fade * ((std::f64::consts::TAU * k as f64 / seg as f64 * ribs as f64).cos() - 1.0) * 0.5 * 2.0;
+                *p = *c + (*p - *c) * f.max(0.05);
+            }
+        }
+    }
+    let mut v = create(s, a, "tube", mesh)?;
     if flat < 0.95 {
         let t0 = (path[1] - path[0]).normalize_or_zero();
         let w0 = wide.map(|w| w - t0 * w.dot(t0)).filter(|w| w.length() > 1e-6).unwrap_or(if t0.z.abs() < 0.9995 { t0.cross(V3::Z) } else { V3::X }).normalize_or_zero();
@@ -1753,6 +1772,8 @@ pub static OPS: &[OpDef] = &[
         opt("smooth", "integer", "0", "Rounds the path corners; each level doubles the path points (0 to 5)."),
         opt("closed", "boolean", "false", "Join the last point back to the first."),
         opt("caps", "boolean", "true", "Close the two ends (ignored when closed)."),
+        opt("ribs", "integer", "0", "Lengthwise ridges round the tube that follow it through every bend: a cactus trunk or arm (8 to 12), a fluted column, a pumpkin segment. `segments` defaults to twice this (sharp ridges); four times gives rounder ones."),
+        opt("rib_depth", "number", "0.12", "How deep the grooves between ribs are cut, as a fraction of the radius."),
         opt("flat", "number", "1", "Thickness divided by width. 1 is round; 0.3 gives a ribbon. With tapering radii this makes hair locks, leaves, blades, straps, fins."),
         opt("wide", "[x,y,z]", "level, across the path", "Direction the width runs in when flat. Default: level (no z) and square to the path's first segment, so a ribbon leaning outward from a stem faces up and out like a leaf; [1,0,0] for a path that starts straight up. The result reports the direction used."),
     ], r#"{"op":"tube","name":"handle","path":[[0,0,0],[0.5,0,0.3],[0.5,0,1],[0,0,1.3]],"radius":0.08,"smooth":2}"#),
@@ -1826,7 +1847,7 @@ pub static OPS: &[OpDef] = &[
         opt("bulge", "number", "0", "With foliage \"tiers\": 0 gives straight spiky cones; 0.5 to 1 swells each tier into a fat rounded skirt (three times the side triangles)."),
         opt("tier_widths", "array", "tapering from width", "With foliage \"tiers\": the radius of each tier, bottom to top, read off the picture; tiers without a value taper as usual."),
         opt("foliage", "leaves | clumps | tiers", "leaves", "\"tiers\" for a low-poly pine, fir or spruce: stacked star-shaped cones with drooping rim points on a short trunk, about 130 triangles, flat shaded. \"clumps\" for cartoon, low-poly and stylised trees and bushes: the crown is a handful of big rounded clumps of different sizes with smaller ones scalloping the rim, in two greens, over a short fat forking trunk. About 1500 to 2000 triangles in all. \"leaves\" grows single leaves on the twigs."),
-        opt("clumps", "integer", "9", "With foliage clumps: number of big clumps, shared between the crown volumes; each brings two small rim clumps and costs about 165 triangles in all (`max_triangles` limits only the wood). The clumps fill each `crown` ellipsoid out to its surface, lighter green in the upper part of the whole crown and darker below."),
+        opt("clumps", "integer", "12", "With foliage clumps: every `crown` ellipsoid becomes one filled mass (80 triangles) and this many small clumps (42 triangles each, at least 2 per mass) ride on the masses and scallop the outline. Lighter green in the upper part of the whole crown, darker below. `max_triangles` limits only the wood."),
         opt("fuse", "boolean", "on when stylised", "Rebuild trunk, branches and roots as ONE smooth skin with rounded joints."),
         opt("max_triangles", "integer", "3000", "Triangle budget of the fused wood."),
         opt("skin_resolution", "integer", "130", "Voxel resolution of the fused wood."),        opt("height", "number", "4", "Overall height (ignored when crown volumes are given)."),
@@ -1902,13 +1923,15 @@ pub static OPS: &[OpDef] = &[
     op!("plant", "create", crate::procgen::op_plant, creates, "A leafy plant in one call: stems that arch out from one spot in all directions, one shaped leaf blade on each, and a pot with soil. Houseplants, potted plants, hostas, young banana or rubber plants, lily pads on stalks, tufts of broad leaves, with `leaf_shape` blade also agaves and grass-like clumps. About 20 triangles a leaf (40 with thickness) and 150 for the pot.", [
         opt("leaves", "integer", "8", "Number of leaves, each on its own stem, arranged in a spiral. Ignored when `leaf_at` places them."),
         opt("face_toward", "vec3", "none", "Roll every blade about its length so its upper face leans toward this direction: [0,-1,0.3] shows the broad faces to the front camera, as a drawn plant does. Blades that would point straight at that side hang down instead of showing end-on. With `leaf_at` this is on by default toward the front and up ([0,-1,0.9]), so the leaves read from the front and still have depth from the side; [0,0,0] turns it off, and then the faces look up and outward."),
-        opt("face_outward", "number", "0.3", "With face_toward: how much each leaf also turns its face outward from the plant's axis, so leaves at the sides and back show a face from there too. 0 points every leaf the same way."),
+        opt("face_outward", "number", "0.7", "With face_toward: how much each leaf also turns its face outward from the plant's axis, so leaves at the sides and back show a face from there too. 0 points every leaf the same way."),
+        opt("veins", "boolean", "true with leaf_at, else false", "A raised midrib and three pairs of side veins on every leaf, as the object NAME_veins in a darker green: about 18 triangles a leaf."),
+        opt("pot_rim", "string", "band", "band: a flat collar round the top of the pot. rolled: a thick rounded lip, as on a clay pot."),
         opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
         opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
         opt("leaf_length", "number", "0.42 x height", "Length of a blade."),
         opt("leaf_width", "number", "0.7 x length", "Widest width of a blade."),
-        opt("leaf_thickness", "number", "0.07 x leaf_length", "Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles."),
+        opt("leaf_thickness", "number", "0.1 x leaf_length", "Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles."),
         opt("fold", "number", "0.15", "How much the blade folds up along its midrib, -1 to 1. 0 is flat."),
         opt("droop", "number", "0.25", "How much the blade hangs toward its tip."),
         opt("leaf_pitch", "number", "-35", "Degrees the blades of the outer leaves point above level. Negative hangs them tip-down so their upper faces show from the side, as most houseplants hold them; positive lifts the tips. Inner leaves stand 25 degrees higher."),
@@ -1927,15 +1950,15 @@ pub static OPS: &[OpDef] = &[
     op!("rock", "create", crate::procgen::op_rock, creates, "A boulder or stone with large flat planes and hard ridges, about 60 to 200 triangles: the hull of scattered points, chiselled with flat cuts and set into the ground. Use it for rocks, boulders, rubble, cliffs pieces, stepping stones and crystals instead of a displaced sphere, which comes out as a smooth potato at many times the triangles.", [
         opt("size", "number|vec3", "[1.2,1,0.8]", "Overall size before cutting."),
         opt("seed", "integer", "1", "Another seed gives another stone."),
-        opt("cuts", "integer", "7, or 9 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays."),
+        opt("cuts", "integer", "7, or 14 with outline", "Flat chisel cuts: more gives more, smaller planes. 0 keeps the raw hull. With `outline` the cuts only shape the front and back, so the drawn silhouette stays: 9 gives a few big planes, 14 a chiselled boulder, 20 to 30 a knobbly one with many chipped corners."),
         opt("outline", "[x,z][]", "none", "The stone's silhouette seen from the front, 6 to 12 corner points read from the picture (x across, z up, lowest point at z 0). The stone gets exactly this outline, with angled faces toward front and back. Replaces `size`; no chisel cuts or sinking unless asked for."),
         opt("depth", "number", "0.9 of the smaller outline side", "With `outline`: front-to-back size."),
         opt("blocks", "integer", "1", "With `outline`: build the stone as this many lumps grown out of one core (2 to 6), each with its own planes, so deep creases run where they meet and the outline turns knobbly. Still one closed solid; 100 to 140 triangles a lump, so 3 lumps is about 350. Only for boulders that are clearly several separate masses; it has lost to the plain stone in blind comparisons, so render it beside the plain one and keep it only if it is clearly closer to the picture."),
-        opt("cracks", "integer", "0", "Shallow V-shaped valleys folded across the largest visible faces. Off by default: in blind comparisons the clean faceted stone beat the cracked one. Try 1 or 2 only when the picture shows a few strong creases, render close from two sides, and go back to 0 if any crease looks torn or like a slot."),
+        opt("cracks", "integer", "0", "Cracks across the large visible faces: each a narrow, sharp V groove with a kink, cut into the solid (about 55 triangles each, still one closed solid). 2 to 4 when the picture shows a cracked or fractured boulder."),
         opt("points", "integer", "26", "Points the raw hull is made from: fewer is blockier."),
         opt("roughness", "number", "0.35", "0 is a near-ellipsoid, higher is lumpier, up to 0.9."),
         opt("sink", "number", "0.18", "Share of the height cut off underneath so it sits flat on the ground."),
-        opt("moss", "number", "0", "0 to 1: cover the upward faces with a second, thin object NAME_moss."),
+        opt("moss", "number", "0", "0 to 1: the faces that look up become the object NAME_moss in a green (`moss_color`): 0.3 only the top, 0.7 well down the shoulders. No extra triangles. For moss in chosen places use `color` with `faces` instead."),
         opt("moss_color", "color", "green", "Colour of the moss."),
     ], r#"{"op":"rock","name":"boulder","size":[1.4,1.1,0.9],"seed":3,"moss":0.5}"#),
     op!("voxels", "create", crate::procgen::op_voxels, creates, "Lay a shape out as coarse blocks written as text, then get it back as one rounded, connected surface (or as plain cubes). A way to block out a whole form by position before refining it: islands, rocks, terrain steps, chunky characters, creatures, furniture, stylised props. Each character in a row is one block; different characters can have different colours.", [

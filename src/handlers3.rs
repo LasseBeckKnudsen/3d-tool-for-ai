@@ -391,6 +391,9 @@ pub fn op_zoom(s: &mut Session, a: &Args) -> R {
             if c.len() != 4 || c[2] <= c[0] || c[3] <= c[1] {
                 return Err(err("E_PARAM", "zoom: 'box' is [x0, z0, x1, z1] in model units with x0 < x1 and z0 < z1").hint("x is 0 at the middle of the subject, z is 0 at its lowest point; run zoom without 'box' first to see the whole subject with its grid"));
             }
+            if c.iter().any(|v| v.abs() > height * 6.0) {
+                return Err(err("E_PARAM", format!("zoom: 'box' {:?} is far outside a subject {height} tall: it is in model units, not pixels", c)).hint("x is 0 at the middle of the subject, z is 0 at its lowest point and `height` at its top; run zoom without 'box' first and read the window off its ruler"));
+            }
             (c[0], c[1], c[2], c[3])
         }
         None => {
@@ -428,7 +431,12 @@ pub fn op_zoom(s: &mut Session, a: &Args) -> R {
         for py in (0..h as i32).step_by(if gx.abs() < step * 0.01 { 1 } else { 3 }) {
             img.put(px, py, ink);
         }
-        img.text(px - 14, h as i32 + 8, &format!("{:.*}", dec, clean(gx)), 2, [0, 0, 0]);
+        // Label only every n-th line when the labels would run into each other.
+        let label = format!("{:.*}", dec, clean(gx));
+        let every = (((label.len() as f64 + 1.5) * 12.0) / (step * k).max(1.0)).ceil().max(1.0) as i64;
+        if ((gx / step).round() as i64).rem_euclid(every) == 0 {
+            img.text(px - label.len() as i32 * 6, h as i32 + 8, &label, 2, [0, 0, 0]);
+        }
         gx += step;
     }
     let mut gz = (z0 / step).ceil() * step;

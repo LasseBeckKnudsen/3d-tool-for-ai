@@ -174,7 +174,8 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         }
         names.push(made_l);
         let first = names[0].clone();
-        return done(s, a, &first, json!({"parts": names, "foliage_triangles": tris,
+        let total: usize = names.iter().filter_map(|n| s.scene.index(n)).map(|i| s.scene.objects[i].1.mesh.num_triangles()).sum();
+        return done(s, a, &first, json!({"parts": names, "foliage_triangles": tris, "triangles_whole_tree": total, "note": "`result` below describes the trunk only; the whole tree is `triangles_whole_tree`",
             "next": "flat shaded on purpose. `tiers`, `points` (star points per tier), `width`, `droop` (how far the rim points hang), `notch` (how deep the rim is cut between points), `bulge` (fat rounded tiers) and `tier_widths` (a radius per tier, bottom to top, read off the picture) set the look; another `seed` turns and varies the tiers. A second green on some faces: `color` with `faces` and `as`"}));
     }
     // Crown volumes: ellipsoids the branches grow into.
@@ -249,7 +250,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     let step = h / a.int_or("resolution", if sty { 24 } else { 34 })?.clamp(10, 90) as f64;
     let twigs = a.int_or("twigs", if clumpy { 12 } else if sty { 60 } else { 260 })?.clamp(10, 3000) as usize;
     let trunk_r = a.pos("trunk_radius", h * if clumpy { 0.11 } else if sty { 0.085 } else { 0.045 })?;
-    let gnarl = a.num_or("gnarl", if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
+    let gnarl = a.num_or("gnarl", if clumpy { 0.2 } else if sty { 0.6 } else { 0.25 })?.clamp(0.0, 1.5);
     let lift = a.num_or("lift", 0.1)?.clamp(-1.0, 1.0);
     let seg = a.int_or("segments", 10)?.clamp(4, 24);
     let leaves = a.int_or("leaves", if clumpy { 0 } else if sty { 150 } else { 320 })?.min(6000) as usize;
@@ -341,7 +342,7 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
         return Err(err("E_NO_OP", "tree: the branches could not reach the crown volumes").hint("put the crown above and near the trunk top, or raise 'reach'"));
     }
     // Pipe model: a branch's cross-section is the sum of its children's (exponent about 2.4).
-    let ex = a.num_or("taper", if sty { 1.9 } else { 2.4 })?.clamp(1.6, 3.5);
+    let ex = a.num_or("taper", if clumpy { 2.7 } else if sty { 1.9 } else { 2.4 })?.clamp(1.6, 3.5);
     for i in (0..nodes.len()).rev() {
         if nodes[i].kids.is_empty() {
             nodes[i].r = 1.0;
@@ -496,44 +497,40 @@ pub fn op_tree(s: &mut Session, a: &Args) -> R {
     let (mut clump_hi, mut clump_lo) = (Mesh::new(), Mesh::new());
     let mut clump_count = 0;
     if clumpy {
-        let total = a.int_or("clumps", 9)?.clamp(1, 60) as usize;
+        let total = a.int_or("clumps", 12)?.clamp(1, 60) as usize;
         let vols: Vec<f64> = crowns.iter().map(|c| c.1.x * c.1.y * c.1.z).collect();
         // Light green above, dark below, judged over the whole crown so the tones read as light from above.
         let (zl, zh) = crowns.iter().fold((f64::MAX, f64::MIN), |m, c| (m.0.min(c.0.z - c.1.z), m.1.max(c.0.z + c.1.z)));
         let tone_z = zl + (zh - zl) * 0.42;
         let vt: f64 = vols.iter().sum::<f64>().max(1e-12);
         for (ci, (c, sz)) in crowns.iter().enumerate() {
-            let n = ((total as f64 * vols[ci] / vt).round() as usize).max(1);
-            // Clump size from the two smaller radii, so a wide flat crown still fills without gaps.
+            // One mass per crown volume: the ellipsoid itself, a little lumpy, so the crown has no holes.
+            // Smaller clumps then ride on its upper and outer surface and scallop the outline.
+            let n = ((total as f64 * vols[ci] / vt).round() as usize).max(2);
             let small = (sz.min_element() + (sz.x + sz.y + sz.z - sz.min_element() - sz.max_element())) * 0.5;
-            for k in 0..n {
-                // Golden-spiral directions over the upper three quarters of the crown; the first clump is the cap.
-                let zc = if n == 1 { 0.3 } else { 1.0 - 1.45 * k as f64 / (n - 1) as f64 };
-                let ring = (1.0 - zc * zc).max(0.0).sqrt();
-                let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3);
-                let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
-                let r = small * if k == 0 { 0.95 } else { rng.range(0.55, 0.9) };
-                let centre = *c + dir * (*sz - V3::splat(r * 0.6)).max(V3::splat(small * 0.15));
-                let mut put = |centre: V3, r: f64, sub: u32, rng: &mut Rng| {
-                    // Small rim clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
-                    let mut b = if sub == 0 { prim::uv_sphere(r, 7, 4) } else { prim::icosphere(r, sub) };
-                    let (sq, turn) = (rng.range(0.72, 0.9), rng.range(0.0, 6.283));
-                    let (cs, sn) = (turn.cos(), turn.sin());
-                    for p in &mut b.positions {
-                        *p = V3::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs, p.z * sq) + centre;
-                    }
-                    if centre.z >= tone_z { clump_hi.append(&b) } else { clump_lo.append(&b) }
-                    clump_count += 1;
-                };
-                put(centre, r, 1, &mut rng);
-                // Rim clumps: on the outward side, sticking out by about a third.
-                let outward = V3::new(dir.x, dir.y, dir.z * 0.4).normalize_or_zero();
-                let side = if outward.z.abs() < 0.9 { outward.cross(V3::Z).normalize() } else { V3::X };
-                for j in 0..2 {
-                    let sgn = if j == 0 { 1.0 } else { -1.0 };
-                    let d = (outward + side * sgn * rng.range(0.5, 0.9) + V3::Z * rng.range(-0.25, 0.3)).normalize_or_zero();
-                    put(centre + d * r * 0.7, r * rng.range(0.5, 0.65), 0, &mut rng);
+            let mut put = |centre: V3, rad: V3, sub: u32, rng: &mut Rng| {
+                // Small clumps are a 7 x 4 ball: 42 triangles and a rounder outline than a bare icosahedron.
+                let mut b = if sub == 0 { prim::uv_sphere(1.0, 7, 4) } else { prim::icosphere(1.0, sub) };
+                let turn = rng.range(0.0, 6.283);
+                let (cs, sn) = (turn.cos(), turn.sin());
+                for p in &mut b.positions {
+                    let q = V3::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs, p.z);
+                    *p = V3::new(q.x * rad.x, q.y * rad.y, q.z * rad.z) + centre;
                 }
+                if centre.z >= tone_z { clump_hi.append(&b) } else { clump_lo.append(&b) }
+                clump_count += 1;
+            };
+            put(*c, *sz * 0.86, 1, &mut rng);
+            for k in 0..n {
+                // Golden-spiral directions from the top down to a little below the widest ring.
+                let zc = 0.92 - 1.2 * (k as f64 + 0.5) / n as f64;
+                let ring = (1.0 - zc * zc).max(0.0).sqrt();
+                let ang = k as f64 * 2.399963 + rng.range(-0.3, 0.3) + ci as f64;
+                let dir = V3::new(ring * ang.cos(), ring * ang.sin(), zc);
+                let r = small * rng.range(0.42, 0.62);
+                // Sticking out of the mass by about a third of its own size.
+                let centre = *c + V3::new(dir.x * sz.x, dir.y * sz.y, dir.z * sz.z) * 0.86 - dir * r * 0.3;
+                put(centre, V3::new(r, r, r * rng.range(0.72, 0.9)), 0, &mut rng);
             }
         }
     }
@@ -1291,7 +1288,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     if !["oval", "round", "pointed", "heart", "blade"].contains(&shape.as_str()) {
         return Err(err("E_PARAM", format!("plant: 'leaf_shape' is oval, round, pointed, heart or blade, got \"{shape}\"")));
     }
-    let thick = a.num_or("leaf_thickness", len * 0.07)?.max(0.0);
+    let thick = a.num_or("leaf_thickness", len * 0.1)?.max(0.0);
     let fold = a.num_or("fold", 0.15)?.clamp(-1.0, 1.0);
     let droop = a.num_or("droop", 0.25)?.clamp(-1.0, 2.0);
     let spread = a.num_or("spread", 60.0)?.clamp(0.0, 110.0);
@@ -1317,6 +1314,8 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     };
     let soil_z = pot_h * 0.9;
     let (mut leaf, mut stems) = (Mesh::new(), Mesh::new());
+    let mut vein = Mesh::new();
+    let veins = a.bool_or("veins", placed.is_some())?;
     let stem_sides = a.int_or("stem_segments", 4)?.clamp(3, 12) as u32;
     // Leaves placed from a front picture show their faces to the front unless told otherwise ([0,0,0] turns it off).
     let face_toward = match a.vec3("face_toward")? {
@@ -1324,7 +1323,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         None if placed.is_some() => Some(V3::new(0.0, -1.0, 0.9).normalize()),
         None => None,
     };
-    let face_outward = a.num_or("face_outward", 0.3)?.clamp(0.0, 3.0);
+    let face_outward = a.num_or("face_outward", 0.7)?.clamp(0.0, 3.0);
     for i in 0..n {
         let f = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
         let az = i as f64 * 2.399963 + rng.range(-0.25, 0.25);
@@ -1340,7 +1339,12 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         let pitch = (leaf_pitch + rng.range(-8.0, 8.0) + 25.0 * (1.0 - f)).to_radians();
         let mut d = (o * pitch.cos() + V3::Z * pitch.sin()).normalize();
         // Each leaf also turns its face a little outward from the plant, so side and back leaves are not edge-on from there.
-        let face_toward = face_toward.map(|ft| (ft + o * face_outward).normalize_or_zero()).filter(|v| v.length() > 1e-6);
+        // Never away from the side the faces are meant for: a leaf at the back still shows its face to the front.
+        let face_toward = face_toward.map(|ft| {
+            let fh = V3::new(ft.x, ft.y, 0.0).normalize_or_zero();
+            let oo = o - fh * o.dot(fh).min(0.0);
+            (ft + oo * face_outward).normalize_or_zero()
+        }).filter(|v| v.length() > 1e-6);
         if let (Some(ft), true) = (face_toward, placed.is_some()) {
             // Placed from a picture: the blade lies as it is drawn, pointing away from the middle of the plant
             // in the plane that faces the viewer, so its whole face shows and it never hangs end-on.
@@ -1402,6 +1406,38 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
                 leaf.add_vert(p - up * thick * 0.35 * (std::f64::consts::PI * t).sin());
             }
         }
+        if veins {
+            // A raised midrib and three pairs of side veins, in a darker green: they show on a big leaf.
+            let (rh, pi) = (wid * 0.028, std::f64::consts::PI);
+            let surf = |t: f64, x: f64| {
+                let w = (half(t) * wid * 0.5).max(1e-9);
+                spine(t) + side * x + up * (thick * (pi * t).sin() * (1.0 - x.abs() / w).max(0.0) + fold * x.abs())
+            };
+            let vb = vein.positions.len() as u32;
+            for k in 0..=segs {
+                let t = 0.04 + 0.88 * k as f64 / segs as f64;
+                let rw = wid * 0.032 * (1.0 - 0.6 * t);
+                vein.add_vert(surf(t, 0.0) + up * rh);
+                vein.add_vert(surf(t, -rw) - up * rh * 0.2);
+                vein.add_vert(surf(t, rw) - up * rh * 0.2);
+            }
+            for k in 0..segs as u32 {
+                let (r0, r1) = (vb + k * 3, vb + (k + 1) * 3);
+                vein.push_face(&[r0, r0 + 2, r1 + 2, r1]);
+                vein.push_face(&[r0, r1, r1 + 1, r0 + 1]);
+            }
+            for tj in [0.28, 0.46, 0.64] {
+                for sg in [-1.0, 1.0] {
+                    let te = tj + 0.14;
+                    let reach = half(te) * wid * 0.5 * 0.72;
+                    let vb = vein.positions.len() as u32;
+                    vein.add_vert(surf(tj - 0.035, 0.0) + up * rh * 0.7);
+                    vein.add_vert(surf(tj + 0.035, 0.0) + up * rh * 0.7);
+                    vein.add_vert(surf(te, sg * reach) + up * rh * 0.5);
+                    vein.push_face(&if sg > 0.0 { [vb, vb + 2, vb + 1] } else { [vb, vb + 1, vb + 2] });
+                }
+            }
+        }
         let per = if thick > 0.0 { 4 } else { 3 };
         for k in 0..segs as u32 {
             let (r0, r1) = (b + k * per, b + (k + 1) * per);
@@ -1450,9 +1486,26 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     }
     let mut parts = vec![made.clone()];
     parts.push(add_part(s, a, &format!("{name}_stems"), stems, a.color("stem_color")?.unwrap_or([leaf_color[0] * 0.8, leaf_color[1] * 0.85, leaf_color[2] * 0.7]), Some(60.0))?);
+    if !vein.positions.is_empty() {
+        crate::ops::weld(&mut vein, wid * 1e-6);
+        let vn = add_part(s, a, &format!("{name}_veins"), vein, [leaf_color[0] * 0.72, leaf_color[1] * 0.78, leaf_color[2] * 0.7], Some(60.0))?;
+        if let Some(i) = s.scene.index(&vn) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
+        parts.push(vn);
+    }
     if pot {
         let (rb, rt) = (pot_r * 0.72, pot_r);
-        let prof = [(0.0, 0.0), (rb, 0.0), (rt * 0.94, pot_h * 0.8), (rt * 1.08, pot_h * 0.8), (rt * 1.08, pot_h), (rt * 0.92, pot_h), (rt * 0.88, soil_z), (0.0, soil_z)];
+        let rolled = match a.str("pot_rim")?.unwrap_or("band") {
+            "band" => false,
+            "rolled" => true,
+            o => return Err(err("E_PARAM", format!("plant: pot_rim must be band or rolled, got \"{o}\""))),
+        };
+        let prof: Vec<(f64, f64)> = if rolled {
+            vec![(0.0, 0.0), (rb, 0.0), (rt * 0.94, pot_h * 0.76), (rt * 1.07, pot_h * 0.79), (rt * 1.13, pot_h * 0.88), (rt * 1.1, pot_h * 0.97), (rt * 1.0, pot_h), (rt * 0.9, pot_h * 0.97), (rt * 0.88, soil_z), (0.0, soil_z)]
+        } else {
+            vec![(0.0, 0.0), (rb, 0.0), (rt * 0.94, pot_h * 0.8), (rt * 1.08, pot_h * 0.8), (rt * 1.08, pot_h), (rt * 0.92, pot_h), (rt * 0.88, soil_z), (0.0, soil_z)]
+        };
         let pm = prim::lathe(&prof, a.int_or("pot_segments", 14)?.clamp(5, 48), 360.0, false, false);
         parts.push(add_part(s, a, &format!("{name}_pot"), pm, a.color("pot_color")?.unwrap_or([0.72, 0.38, 0.24]), Some(40.0))?);
         let mut soil = prim::frustum(rt * 0.89, rt * 0.89, pot_h * 0.02, 14, true);
@@ -1904,14 +1957,20 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
         let ang = rng.range(0.0, std::f64::consts::PI);
         let t = u * ang.cos() + v * ang.sin();
         let w = n.cross(t).normalize();
-        let (len, wid, depth) = (span * rng.range(1.5, 2.3), big * rng.range(0.12, 0.2), big * rng.range(0.04, 0.065));
+        // A crack is a narrow, sharp V with a kink in it: two thin wedges meeting at a point on the face.
+        let (wid, depth) = (big * rng.range(0.022, 0.034), big * rng.range(0.05, 0.08));
         let p = c + w * span * rng.range(-0.25, 0.25);
         let out = n * big * 0.02;
-        let pts = [p + out + t * len * 0.5 + w * wid, p + out + t * len * 0.5 - w * wid, p + out - t * len * 0.5 + w * wid, p + out - t * len * 0.5 - w * wid, p - n * depth + t * len * 0.42, p - n * depth - t * len * 0.42];
-        if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
-            if let Ok(cut) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
-                if cut.num_faces() >= 4 {
-                    m = cut;
+        let kink = rng.range(0.35, 0.7) * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+        for (dir, len) in [(t, span * rng.range(0.8, 1.3)), ((-t * kink.cos() + w * kink.sin()).normalize(), span * rng.range(0.7, 1.2))] {
+            let ww = n.cross(dir).normalize();
+            // Blunt at the kink so the two halves join, a point at the far end.
+            let pts = [p + out - dir * wid + ww * wid, p + out - dir * wid - ww * wid, p - n * depth - dir * wid * 0.5, p + out + dir * len * 0.7 + ww * wid * 0.8, p + out + dir * len * 0.7 - ww * wid * 0.8, p - n * depth * 0.8 + dir * len * 0.7, p + out + dir * len];
+            if let Ok(wedge) = crate::boolean::convex_hull(&pts) {
+                if let Ok(cut) = crate::boolean::boolean(&m, &wedge, crate::boolean::BoolOp::Difference) {
+                    if cut.num_faces() >= 4 {
+                        m = cut;
+                    }
                 }
             }
         }
@@ -1930,33 +1989,36 @@ pub fn op_rock(s: &mut Session, a: &Args) -> R {
     for p in &mut m.positions {
         p.z -= base;
     }
-    let m = crate::ops::merge_coplanar(&m, 0.5);
+    let mut m = crate::ops::merge_coplanar(&m, 0.5);
     // Moss: the upward faces again, lifted a little, as a separate coloured layer.
     let moss = a.num_or("moss", 0.0)?.clamp(0.0, 1.0);
     let mut moss_mesh = Mesh::new();
     if moss > 0.0 {
-        let lift = size.max_element() * 0.006;
-        for f in 0..m.num_faces() {
-            let n = m.face_normal(f);
-            if n.z > 1.0 - moss * 0.75 {
-                let vs = m.face(f);
-                let c = vs.iter().map(|&v| m.positions[v as usize]).sum::<V3>() / vs.len() as f64;
-                let ids: Vec<u32> = vs.iter().map(|&v| moss_mesh.add_vert(c + (m.positions[v as usize] - c) * 0.97 + n * lift)).collect();
-                moss_mesh.push_face(&ids);
-            }
+        // The upward faces themselves become the moss object: no second layer, no extra triangles, no flicker.
+        let green: Vec<bool> = (0..m.num_faces()).map(|f| m.face_normal(f).z > 1.0 - moss * 0.75).collect();
+        if green.iter().any(|g| *g) && !green.iter().all(|g| *g) {
+            moss_mesh = m.clone();
+            moss_mesh.retain_faces(|f| green[f]);
+            moss_mesh.compact();
+            m.retain_faces(|f| !green[f]);
+            m.compact();
         }
     }
+    let mossy = !moss_mesh.positions.is_empty();
     let tris = m.num_triangles();
     let color = a.color("color")?.unwrap_or([0.5, 0.5, 0.47]);
     let made = add_part(s, a, &name, m, color, None)?;
     let mut extra = json!({"triangles": tris, "method": "hull of scattered points, then flat chisel cuts; flat shaded so the planes read",
         "next": "another `seed` gives another stone; `cuts` adds planes, `outline` takes the stone's silhouette from the picture as [x, z] points, `cracks` adds shallow V-shaped creases, `roughness` makes it lumpier, `size` sets the proportions. Stack or `boolean` union two or three for an outcrop. Keep it flat shaded."});
-    if !moss_mesh.positions.is_empty() {
+    if mossy {
         let mn = add_part(s, a, &format!("{name}_moss"), moss_mesh, a.color("moss_color")?.unwrap_or([0.36, 0.5, 0.22]), None)?;
         if let Some(i) = s.scene.index(&mn) {
             s.scene.objects[i].1.mat.double_sided = true;
         }
         extra["moss_object"] = json!(mn);
+        if let Some(i) = s.scene.index(&made) {
+            s.scene.objects[i].1.mat.double_sided = true;
+        }
     }
     done(s, a, &made, extra)
 }
