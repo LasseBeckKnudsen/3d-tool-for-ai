@@ -22,7 +22,9 @@ triangles only where the render shows them. There is no triangle budget: you jud
    Run it, look at the picture, fix what clearly differs from the reference, run again. Stop when a
    round would not change what the render shows: extra rounds cost turns, not quality. Batches are atomic.
 4. Read `hints` and `warnings` in the result. Errors say what to fix.
-5. Finish with `{"op":"review"}` and `{"op":"export","path":"model.glb","merge":true}`.
+5. Finish with `{"op":"review"}` and `{"op":"export","path":"model.glb","merge":true}`. When the model
+   goes into a game engine project, add `"engine":true`: objects with a `shader` (see `kiln ops shader`;
+   `foliage` sets one on its leaves) are drawn with that engine shader.
 
 Save turns: put checks (`render`, `review`) in the same batch as the changes, look up several ops at
 once, and do not re-read the scene after a change (the result already has it).

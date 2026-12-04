@@ -1733,11 +1733,29 @@ fn op_export(s: &mut Session, a: &Args) -> R {
         let _ = std::fs::create_dir_all(dir);
     }
     std::fs::write(&path, &data).map_err(|e| err("E_IO", format!("export: cannot write {}: {e}", path.display())))?;
+    let engine = if a.bool_or("engine", false)? {
+        if fmt != "glb" {
+            return Err(err("E_PARAM", "export: \"engine\" needs a .glb path"));
+        }
+        let uses: Vec<crate::shaders::Use> = groups
+            .iter()
+            .filter_map(|(n, _, i, _)| {
+                let m = &s.scene.objects[*i].1.mat;
+                Some(crate::shaders::Use { material: n, shader: m.shader.as_deref()?, params: &m.shader_params })
+            })
+            .collect();
+        Some(crate::shaders::write_engine(&path, &uses).map_err(|e| err("E_IO", format!("export: {e}")))?)
+    } else {
+        None
+    };
     let mut v = json!({"op": "export", "path": path.to_string_lossy(), "format": fmt, "bytes": data.len(), "objects": names, "triangles": tris, "up_axis": if y_up { "y" } else { "z" },
         "meshes_in_file": named.len(), "size": v3json(hi - lo), "lowest_point_z": (lo.z * 1e5).round() / 1e5, "stands_on_ground": lo.z.abs() <= 0.002 * (hi.z - lo.z).max(1e-9)});
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
         v["note"] = json!("the file was written, but these objects have problems; run `inspect` for details and fixes");
+    }
+    if let Some(e) = engine {
+        v["engine"] = e;
     }
     if let Some(d) = h3::detail_note(s) {
         v["detail"] = d;
@@ -1922,6 +1940,8 @@ pub static OPS: &[OpDef] = &[
     op!("foliage", "create", crate::foliage::op_foliage, mutates, "Smart foliage: cover a crown shape with many small premade leaves, each lit by the shape's smooth normals instead of its own, so the mass shades softly like one big form while the outline stays leafy (the normal-transfer trick game trees and bushes use). Give the shape as existing objects (`on`, e.g. the blockout's crown balls) or as `crown` ellipsoids. Makes NAME and NAME_2 (a second tone), plus a dark core under the leaves.", [
         opt("on", "string|string[]", "none", "Objects to cover; names may end in *. Each also gives one smooth shading ellipsoid (its bounding box), and with `core` it turns dark and is lit the same way."),
         opt("crown", "object[]", "none", "Instead of `on`: ellipsoids [{\"center\":[x,y,z],\"size\":[rx,ry,rz]}], one per foliage mass in the picture."),
+        opt("style", "mesh | cards", "mesh", "mesh: every leaf is real geometry (looks right in any viewer). cards: leaf sprays painted into a 512 px atlas from the chosen `leaf`, one card per spray cut to the spray's outline, cut out by the texture's alpha (a quarter to two thirds of the triangles of mesh leaves for the same cover; needs an engine or viewer with alpha cut-out, e.g. the game engine with the `foliage` shader). Both get the engine `foliage` shader (wind, light through leaves) on `export` with \"engine\": true."),
+        opt("card_shape", "outline | square", "outline", "With style cards: outline cuts each card to an octagon around its leaves (6 triangles; about half the see-through pixels of a square, which phones pay for in fill rate); square is 2 triangles a card but draws about twice the pixels."),
         opt("leaf", "string", "oval", "Premade leaf shape: diamond (2 triangles), oval (4), pointed (4, willow and bamboo), round (6, birch), heart (8), maple (10), oak (12), petal (6, blossom), needle (2), blade (3, grass), fan (6, ginkgo and palm), sprig (12, three leaves on a twig)."),
         opt("size", "number|[min,max]", "0.42 to 0.58 x the nearest crown volume's radius", "Leaf length. Bigger leaves: fewer of them and fewer triangles."),
         opt("density", "number", "1", "How closely leaves pack: 1 overlaps them like scales; below 1 leaves gaps."),
@@ -2555,7 +2575,14 @@ pub static OPS: &[OpDef] = &[
         opt("format", "string", "from extension", "glb, obj, stl or ply."),
         opt("up_axis", "string", "y for glb and obj, z for stl and ply", "Up axis to write."),
         opt("merge", "boolean", "false", "Combine objects that share the same colour, shading and material into one mesh in the file, so the file holds one mesh per colour, not one in all (fewer draw calls). The scene is not changed."),
-    ], r#"{"op":"export","path":"out/model.glb","merge":true}"#),
+        opt("engine", "boolean", "false", "GLB for the game engine: also writes PATH.gmeta, which draws every object that has a `shader` with that engine shader, and the shader's .material.ts (in the game project's assets/materials/kiln/, found by its project.gameengine.json, else in kiln_shaders/ beside the GLB)."),
+    ], r#"{"op":"export","path":"game/assets/models/tree.glb","merge":true,"engine":true}"#),
+    op!("shader", "material", crate::shaders::op_shader, mutates, "Engine shaders for a model: with no `name`, lists kiln's shader library; with `name` only, returns that shader's .material.ts source and parameters; with `objects`, puts the shader on them (`name`: \"none\" takes it off). `export` with \"engine\": true then writes the shader and the import settings that use it. `foliage` puts the foliage shader on its leaves by itself.", [
+        opt("name", "string", "none", "Shader: foliage (cut-out leaves and leaf cards: crown-normal shading on both faces, light through leaves, wind sway and leaf flutter), or none."),
+        opt("objects", "string|string[]", "none", "Objects to draw with it; names may end in *."),
+        opt("params", "object", "shader defaults", "Parameter values, e.g. {\"windStrength\":0.1}."),
+        opt("source", "boolean", "true", "With `name` only: include the .material.ts source."),
+    ], r#"{"op":"shader","name":"foliage","objects":["bush_leaves*"],"params":{"windStrength":0.04}}"#),
     // ---- session
     op!("undo", "session", op_undo, reads, "Undo the most recent changes.", [opt("steps", "integer", "1", "How many operations to undo.")], r#"{"op":"undo"}"#),
     op!("reset", "session", op_reset, mutates, "Delete every object. Can be undone.", [], r#"{"op":"reset"}"#),

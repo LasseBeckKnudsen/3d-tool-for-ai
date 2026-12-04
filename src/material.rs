@@ -68,17 +68,21 @@ pub struct Material {
     pub normal_shell: Vec<[f64; 6]>,
     /// The object's bounding box [min, max] when the shell was set; a moved or scaled object maps back into it.
     pub shell_box: Option<[f64; 6]>,
+    /// Engine shader from kiln's shader library (`kiln shaders`) that draws this object in the game, with
+    /// its parameter values. Kiln previews the look; `export` with `engine` writes the shader beside the model.
+    pub shader: Option<String>,
+    pub shader_params: serde_json::Map<String, Value>,
 }
 
 impl Default for Material {
     fn default() -> Self {
-        Material { emission: [0.0; 3], emission_strength: 0.0, opacity: 1.0, double_sided: false, metallic: 0.0, roughness: 0.7, texture: None, cutout: None, tint: false, normal_shell: vec![], shell_box: None }
+        Material { emission: [0.0; 3], emission_strength: 0.0, opacity: 1.0, double_sided: false, metallic: 0.0, roughness: 0.7, texture: None, cutout: None, tint: false, normal_shell: vec![], shell_box: None, shader: None, shader_params: serde_json::Map::new() }
     }
 }
 
 impl Material {
     pub fn is_default(&self) -> bool {
-        !self.glows() && self.opacity >= 1.0 && !self.double_sided && self.metallic == 0.0 && self.roughness == 0.7 && self.texture.is_none() && self.normal_shell.is_empty()
+        !self.glows() && self.opacity >= 1.0 && !self.double_sided && self.metallic == 0.0 && self.roughness == 0.7 && self.texture.is_none() && self.normal_shell.is_empty() && self.shader.is_none()
     }
     pub fn glows(&self) -> bool {
         self.emission_strength > 0.0 && self.emission.iter().any(|c| *c > 0.0)
@@ -122,6 +126,12 @@ impl Material {
                 v["shell_box"] = json!(b);
             }
         }
+        if let Some(sh) = &self.shader {
+            v["shader"] = json!(sh);
+            if !self.shader_params.is_empty() {
+                v["shader_params"] = Value::Object(self.shader_params.clone());
+            }
+        }
         v
     }
 
@@ -151,6 +161,8 @@ impl Material {
         };
         m.normal_shell = v.get("normal_shell").and_then(|x| x.as_array()).map(|l| l.iter().filter_map(six).collect()).unwrap_or_default();
         m.shell_box = v.get("shell_box").and_then(six);
+        m.shader = v.get("shader").and_then(|x| x.as_str()).map(str::to_string);
+        m.shader_params = v.get("shader_params").and_then(|x| x.as_object()).cloned().unwrap_or_default();
         if let Some(p) = v.get("texture").and_then(|p| p.as_str()) {
             m.texture = Texture::load(std::path::Path::new(p)).ok().map(Arc::new);
         }
