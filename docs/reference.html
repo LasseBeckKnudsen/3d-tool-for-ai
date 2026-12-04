@@ -439,7 +439,7 @@ footer { padding-block: 0 2.5rem; }
 <div class="scroll"><table class="params"><thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>width</code></td><td>number</td><td><code>4</code></td><td>Building size along x (wall to wall, without overhang).</td></tr>
 <tr><td><code>depth</code></td><td>number</td><td><code>3</code></td><td>Building size along y.</td></tr>
-<tr><td><code>type</code></td><td>string</td><td><code>gable</code></td><td>gable (two slopes), hip (four slopes), pyramid (four slopes to a point: towers, pavilions), shed (one slope), gambrel (barn: steep then shallow), mansard (steep on all four sides, shallow top).</td></tr>
+<tr><td><code>type</code></td><td>string</td><td><code>gable</code></td><td>gable (two slopes), hip (four slopes), pyramid (four slopes to a point: towers, pavilions), shed (one slope: the low edge is at the front, -y, and it rises toward +y; turn it with `rotate` [0,0,degrees]. A porch or lean-to roof is a shed roof with `pitch` 10 to 20 whose high edge meets the house wall), gambrel (barn: steep then shallow), mansard (steep on all four sides, shallow top).</td></tr>
 <tr><td><code>pitch</code></td><td>number</td><td><code>40</code></td><td>Slope in degrees. 20 to 30 is low and modern, 40 to 50 a cottage, 55 to 65 steep fairy-tale or alpine.</td></tr>
 <tr><td><code>overhang</code></td><td>number</td><td><code>6% of the smaller side</code></td><td>How far the roof sticks out past the walls.</td></tr>
 <tr><td><code>thickness</code></td><td>number</td><td><code>3% of the smaller side</code></td><td>Thickness of the roof slab.</td></tr>
@@ -500,7 +500,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>pot_rim</code></td><td>string</td><td><code>band</code></td><td>band: a flat collar round the top of the pot. rolled: a thick rounded lip, as on a clay pot.</td></tr>
 <tr><td><code>leaf_at</code></td><td>[[x,y,z],...]</td><td><code>none</code></td><td>Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan.</td></tr>
 <tr><td><code>height</code></td><td>number</td><td><code>1</code></td><td>Overall height including the pot.</td></tr>
-<tr><td><code>leaf_shape</code></td><td>string</td><td><code>oval</code></td><td>oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow).</td></tr>
+<tr><td><code>leaf_shape</code></td><td>string</td><td><code>oval</code></td><td>oval, round (a disc), round_tip (a disc ending in a small point: the usual houseplant leaf), pointed (broad base, sharp tip), heart, or blade (long and narrow).</td></tr>
 <tr><td><code>leaf_length</code></td><td>number</td><td><code>0.42 x height</code></td><td>Length of a blade.</td></tr>
 <tr><td><code>leaf_width</code></td><td>number</td><td><code>0.7 x length</code></td><td>Widest width of a blade.</td></tr>
 <tr><td><code>leaf_thickness</code></td><td>number</td><td><code>0.1 x leaf_length</code></td><td>Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles.</td></tr>
@@ -1143,7 +1143,7 @@ footer { padding-block: 0 2.5rem; }
 <tr><td><code>objects</code></td><td>string[]</td><td><code>all</code></td><td>Objects to write.</td></tr>
 <tr><td><code>format</code></td><td>string</td><td><code>from extension</code></td><td>glb, obj, stl or ply.</td></tr>
 <tr><td><code>up_axis</code></td><td>string</td><td><code>y for glb and obj, z for stl and ply</code></td><td>Up axis to write.</td></tr>
-<tr><td><code>merge</code></td><td>boolean</td><td><code>false</code></td><td>Combine objects that share the same colour, shading and material into one mesh in the file (fewer draw calls). The scene is not changed.</td></tr>
+<tr><td><code>merge</code></td><td>boolean</td><td><code>false</code></td><td>Combine objects that share the same colour, shading and material into one mesh in the file, so the file holds one mesh per colour, not one in all (fewer draw calls). The scene is not changed.</td></tr>
 </tbody></table></div>
 <pre class="code"><code>{&quot;op&quot;:&quot;export&quot;,&quot;path&quot;:&quot;out/model.glb&quot;,&quot;merge&quot;:true}</code></pre></details>
 </div>

@@ -81,7 +81,7 @@ pub fn table(s: &Session) -> Value {
     let (total, rs) = rows(s);
     let list: Vec<Value> = rs
         .iter()
-        .take(14)
+        .take(40)
         .map(|r| {
             let mut v = json!({"object": r.name, "triangles": r.tris, "triangle_share": format!("{}%", pct(r.tri_share)), "surface_share": format!("{}%", pct(r.area_share))});
             if r.heavy {
@@ -91,8 +91,8 @@ pub fn table(s: &Session) -> Value {
         })
         .collect();
     let mut v = json!({"total": total, "objects": list});
-    if rs.len() > 14 {
-        v["more_objects"] = json!(rs.len() - 14);
+    if rs.len() > 40 {
+        v["more_objects"] = json!(rs.len() - 40);
     }
     if let Some(b) = s.scene.budget {
         v["budget"] = json!(b);

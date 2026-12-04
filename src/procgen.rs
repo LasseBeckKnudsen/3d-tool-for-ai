@@ -1332,8 +1332,8 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
     let len = a.pos("leaf_length", h * 0.42)?;
     let wid = a.pos("leaf_width", len * 0.7)?;
     let shape = a.str("leaf_shape")?.unwrap_or("oval").to_string();
-    if !["oval", "round", "pointed", "heart", "blade"].contains(&shape.as_str()) {
-        return Err(err("E_PARAM", format!("plant: 'leaf_shape' is oval, round, pointed, heart or blade, got \"{shape}\"")));
+    if !["oval", "round", "round_tip", "pointed", "heart", "blade"].contains(&shape.as_str()) {
+        return Err(err("E_PARAM", format!("plant: 'leaf_shape' is oval, round, round_tip, pointed, heart or blade, got \"{shape}\"")));
     }
     let thick = a.num_or("leaf_thickness", len * 0.1)?.max(0.0);
     let fold = a.num_or("fold", 0.15)?.clamp(-1.0, 1.0);
@@ -1353,6 +1353,8 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
         match shape.as_str() {
             "round" => (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt(),
             "pointed" => (std::f64::consts::PI * t.powf(0.62)).sin().max(0.0),
+            // A disc that ends in a small point: the common houseplant leaf.
+            "round_tip" => if t < 0.8 { (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt() } else { 0.8 * (1.0 - t) / 0.2 },
             // Two round lobes behind the stem end, widest a quarter of the way along, then a point.
             "heart" => if t < 0.3 { 0.62 + 0.38 * (t / 0.3 * std::f64::consts::FRAC_PI_2).sin() } else { ((t - 0.3) / 0.7 * std::f64::consts::FRAC_PI_2).cos().max(0.0).powf(0.8) },
             "blade" => (std::f64::consts::PI * t.powf(0.8)).sin().max(0.0).powf(0.5) * (1.0 - 0.6 * t),
@@ -1453,6 +1455,11 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
             leaf.add_vert(p + side * w + up * fold * w + back);
             if thick > 0.0 {
                 leaf.add_vert(p - up * thick * 0.35 * (std::f64::consts::PI * t).sin());
+                // A rim with its own thickness: the blade is a slab of clay, not a lens with a knife edge,
+                // so it still reads as a leaf when seen edge-on.
+                let rim = up * thick * 0.45 * (std::f64::consts::PI * t).sin().max(0.0).powf(0.4);
+                leaf.add_vert(p - side * w + up * fold * w + back - rim);
+                leaf.add_vert(p + side * w + up * fold * w + back - rim);
             }
         }
         if veins {
@@ -1487,7 +1494,7 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
                 }
             }
         }
-        let per = if thick > 0.0 { 4 } else { 3 };
+        let per = if thick > 0.0 { 6 } else { 3 };
         for k in 0..segs as u32 {
             let (r0, r1) = (b + k * per, b + (k + 1) * per);
             let quad = |m: &mut Mesh, q: [u32; 4]| {
@@ -1511,17 +1518,22 @@ pub fn op_plant(s: &mut Session, a: &Args) -> R {
                     leaf.push_face(&t);
                 }
                 if thick > 0.0 {
-                    for t in [[r0 + 2, l1, r1 + 2], [r0 + 2, lo, l1], [r0 + 1, r1 + 1, l1], [r0 + 1, l1, lo]] {
+                    for t in [[r0 + 5, l1, r1 + 5], [r0 + 5, lo, l1], [r0 + 4, r1 + 4, l1], [r0 + 4, l1, lo]] {
                         leaf.push_face(&t);
                     }
+                    quad(&mut leaf, [r1 + 2, r0 + 2, r0 + 5, r1 + 5]);
+                    quad(&mut leaf, [r0 + 1, r1 + 1, r1 + 4, r0 + 4]);
+                    quad(&mut leaf, [r0 + 1, r0 + 4, r0 + 5, r0 + 2]);
                 }
                 continue;
             }
             quad(&mut leaf, [r0, r0 + 2, r1 + 2, r1]);
             quad(&mut leaf, [r0, r1, r1 + 1, r0 + 1]);
             if thick > 0.0 {
-                quad(&mut leaf, [r0 + 3, r1 + 3, r1 + 2, r0 + 2]);
-                quad(&mut leaf, [r0 + 3, r0 + 1, r1 + 1, r1 + 3]);
+                quad(&mut leaf, [r0 + 3, r1 + 3, r1 + 5, r0 + 5]);
+                quad(&mut leaf, [r0 + 3, r0 + 4, r1 + 4, r1 + 3]);
+                quad(&mut leaf, [r1 + 2, r0 + 2, r0 + 5, r1 + 5]);
+                quad(&mut leaf, [r0 + 1, r1 + 1, r1 + 4, r0 + 4]);
             }
         }
     }

@@ -1931,7 +1931,7 @@ pub static OPS: &[OpDef] = &[
     op!("roof", "create", crate::procgen::op_roof, creates, "A roof with thickness and overhang over a rectangular building, in the standard forms, with optional courses of tiles. z = 0 of the roof is the top of the walls. Makes NAME and, with tiles, NAME_tiles.", [
         opt("width", "number", "4", "Building size along x (wall to wall, without overhang)."),
         opt("depth", "number", "3", "Building size along y."),
-        opt("type", "string", "gable", "gable (two slopes), hip (four slopes), pyramid (four slopes to a point: towers, pavilions), shed (one slope), gambrel (barn: steep then shallow), mansard (steep on all four sides, shallow top)."),
+        opt("type", "string", "gable", "gable (two slopes), hip (four slopes), pyramid (four slopes to a point: towers, pavilions), shed (one slope: the low edge is at the front, -y, and it rises toward +y; turn it with `rotate` [0,0,degrees]. A porch or lean-to roof is a shed roof with `pitch` 10 to 20 whose high edge meets the house wall), gambrel (barn: steep then shallow), mansard (steep on all four sides, shallow top)."),
         opt("pitch", "number", "40", "Slope in degrees. 20 to 30 is low and modern, 40 to 50 a cottage, 55 to 65 steep fairy-tale or alpine."),
         opt("overhang", "number", "6% of the smaller side", "How far the roof sticks out past the walls."),
         opt("thickness", "number", "3% of the smaller side", "Thickness of the roof slab."),
@@ -1986,7 +1986,7 @@ pub static OPS: &[OpDef] = &[
         opt("pot_rim", "string", "band", "band: a flat collar round the top of the pot. rolled: a thick rounded lip, as on a clay pot."),
         opt("leaf_at", "[[x,y,z],...]", "none", "Place every leaf yourself: the middle of each blade, read from the picture (x right, z up from the ground, y depth with negative toward the front camera). Each blade points away from the plant's axis and its stem arches up from the pot to it. Spread the y values: leaves at the front, sides and back, or the plant is a flat fan."),
         opt("height", "number", "1", "Overall height including the pot."),
-        opt("leaf_shape", "string", "oval", "oval, round (a disc), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
+        opt("leaf_shape", "string", "oval", "oval, round (a disc), round_tip (a disc ending in a small point: the usual houseplant leaf), pointed (broad base, sharp tip), heart, or blade (long and narrow)."),
         opt("leaf_length", "number", "0.42 x height", "Length of a blade."),
         opt("leaf_width", "number", "0.7 x length", "Widest width of a blade."),
         opt("leaf_thickness", "number", "0.1 x leaf_length", "Thick, closed leaves that hold up from every side, as in clay, toy and cartoon styles. 0 gives thin two-sided blades at half the triangles."),
@@ -2438,7 +2438,7 @@ pub static OPS: &[OpDef] = &[
         opt("objects", "string[]", "all", "Objects to write."),
         opt("format", "string", "from extension", "glb, obj, stl or ply."),
         opt("up_axis", "string", "y for glb and obj, z for stl and ply", "Up axis to write."),
-        opt("merge", "boolean", "false", "Combine objects that share the same colour, shading and material into one mesh in the file (fewer draw calls). The scene is not changed."),
+        opt("merge", "boolean", "false", "Combine objects that share the same colour, shading and material into one mesh in the file, so the file holds one mesh per colour, not one in all (fewer draw calls). The scene is not changed."),
     ], r#"{"op":"export","path":"out/model.glb","merge":true}"#),
     // ---- session
     op!("undo", "session", op_undo, reads, "Undo the most recent changes.", [opt("steps", "integer", "1", "How many operations to undo.")], r#"{"op":"undo"}"#),
